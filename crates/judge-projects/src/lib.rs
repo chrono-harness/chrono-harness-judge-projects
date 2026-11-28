@@ -19,6 +19,84 @@ pub(crate) fn has_text(value: Option<&str>, expected: &str) -> (same: bool)
     }
 }
 
+pub(crate) fn selected_assertion_plan<'a, P>(
+    selected: &'a std::collections::BTreeMap<String, P>, test: &String,
+) -> (plan: Option<&'a P>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures plan == if selected@.contains_key(*test) { Some(&selected@[*test]) } else { None },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    selected.get(test)
+}
+
+pub(crate) open spec fn observed_name<'a, 'op, T, F: Fn(&'a T) -> &'op str>(
+    rows: &'a [T], operation: F, i: usize, name: Seq<char>, equal: bool,
+) -> bool {
+    exists|actual: &'op str| #[trigger] operation.ensures((&rows[i as int],), actual)
+        && (actual@ == name) == equal
+}
+
+/// Use the first matching row, including when that row has no receipt.
+pub(crate) fn first_named_operation<'a, 'op, T, F>(rows: &'a [T], name: &str, operation: F)
+    -> (found: Option<usize>)
+    where F: Fn(&'a T) -> &'op str,
+    requires forall|i: usize| i < rows.len() ==> #[trigger] operation.requires((&rows[i as int],)),
+    ensures match found {
+        Some(i) => i < rows.len() && observed_name(rows, operation, i, name@, true)
+            && (forall|j: usize| j < i ==> #[trigger] observed_name(rows, operation, j, name@, false)),
+        None => forall|j: usize| j < rows.len() ==> #[trigger] observed_name(rows, operation, j, name@, false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j: usize| j < rows.len() ==> #[trigger] operation.requires((&rows[j as int],)),
+            forall|j: usize| j < i ==> #[trigger] observed_name(rows, operation, j, name@, false),
+        decreases rows.len() - i,
+    {
+        let actual = operation(&rows[i]);
+        if has_text(Some(actual), name) {
+            assert(observed_name(rows, operation, i, name@, true));
+            return Some(i);
+        }
+        assert(observed_name(rows, operation, i, name@, false));
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn assertion_receipt<'a, R>(receipt: Option<&'a R>, status: Option<&str>)
+    -> (result: Result<Option<&'a R>, ()>)
+    ensures result == if receipt.is_none() && field_text(status) == Some("passed"@) {
+        Err(())
+    } else { Ok(receipt) },
+{
+    if receipt.is_none() && has_text(status, "passed") { Err(()) } else { Ok(receipt) }
+}
+
+/// Compare operation and plan identity before serializing and hashing the method.
+pub(crate) fn assertion_receipt_matches<D>(
+    operation: &str, expected_operation: &str, plan: &str, expected_plan: &str,
+    method: &str, digest: D,
+) -> (result: Result<bool, String>)
+    where D: FnOnce() -> Result<String, String>,
+    requires operation@ == expected_operation@ && plan@ == expected_plan@ ==> digest.requires(()),
+    ensures if operation@ != expected_operation@ || plan@ != expected_plan@ {
+        result == Ok::<bool, String>(false)
+    } else {
+        exists|expected: Result<String, String>| #[trigger] digest.ensures((), expected)
+            && result == match expected {
+                Ok(value) => Ok::<bool, String>(method@ == value@),
+                Err(error) => Err::<bool, String>(error),
+            }
+    },
+{
+    if !has_text(Some(operation), expected_operation) || !has_text(Some(plan), expected_plan) {
+        return Ok(false);
+    }
+    Ok(has_text(Some(method), &digest()?))
+}
+
 pub(crate) fn collection_manifest(schema: &str) -> (accepted: bool)
     ensures accepted == (schema@ == "chrono-full-collection/v1"@ || schema@ == "chrono-ci-collection/v1"@),
 {
@@ -1874,7 +1952,7 @@ pub(crate) fn assertion_helpers(
                 .as_str()
                 .ok_or("production language missing")?;
             for (test, operations) in helpers {
-                let Some(selected) = plan.selected.get(test) else {
+                let Some(selected) = selected_assertion_plan(&plan.selected, test) else {
                     continue;
                 };
                 for operation in operations
@@ -1884,38 +1962,35 @@ pub(crate) fn assertion_helpers(
                     let name = operation
                         .as_str()
                         .ok_or("assertion helper operation required")?;
-                    if !selected.operations.iter().any(|id| id == name) {
+                    if first_named_operation(&selected.operations, name, String::as_str).is_none() {
                         return Err(format!(
                             "E_TEST_BINDING: {test} assertion helper {name} is absent from its registered execution plan"
                         ));
                     }
-                    let actual = results
-                        .executed
-                        .iter()
-                        .find(|entry| entry.operation == name)
-                        .and_then(|entry| entry.receipt.as_ref());
-                    let Some(receipt) = actual else {
-                        if results
-                            .tests
-                            .get(test)
-                            .is_some_and(|status| status == "passed")
-                        {
-                            return Err(format!(
-                                "E_EXECUTION: {test} assertion helper {name} has no receipt"
-                            ));
-                        }
+                    let actual = first_named_operation(&results.executed, name, |entry| {
+                        entry.operation.as_str()
+                    })
+                    .and_then(|i| results.executed[i].receipt.as_ref());
+                    let status = results.tests.get(test).map(String::as_str);
+                    let Some(receipt) = assertion_receipt(actual, status).map_err(|()| {
+                        format!("E_EXECUTION: {test} assertion helper {name} has no receipt")
+                    })?
+                    else {
                         continue;
                     };
-                    let method = &plan
-                        .operations
-                        .iter()
-                        .find(|op| op.method.operation == name)
-                        .ok_or("E_EXECUTION: assertion helper method missing")?
-                        .method;
-                    if !has_text(Some(&receipt.operation), name)
-                        || !has_text(Some(&receipt.plan), &plan.identity)
-                        || !has_text(Some(&receipt.method), &crate::wire::digest(method)?)
-                    {
+                    let method_index = first_named_operation(&plan.operations, name, |op| {
+                        op.method.operation.as_str()
+                    })
+                    .ok_or("E_EXECUTION: assertion helper method missing")?;
+                    let method = &plan.operations[method_index].method;
+                    if !assertion_receipt_matches(
+                        &receipt.operation,
+                        name,
+                        &receipt.plan,
+                        &plan.identity,
+                        &receipt.method,
+                        || crate::wire::digest(method),
+                    )? {
                         return Err(format!(
                             "E_EXECUTION: {test} assertion helper {name} receipt differs from its method"
                         ));
