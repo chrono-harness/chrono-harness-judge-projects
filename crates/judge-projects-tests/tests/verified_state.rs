@@ -33,6 +33,94 @@ mod impact_summary;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn assertion_helpers_use_only_the_selected_test_plan(test: &String, other: &String)
+    requires test != other, vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    use state::project_dispatch::selected_assertion_plan;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut plans = std::collections::BTreeMap::new();
+    plans.insert(other.clone(), 8u8);
+    let unselected = selected_assertion_plan(&plans, test);
+    assert(unselected.is_none());
+    plans.insert(test.clone(), 5u8);
+    let selected = selected_assertion_plan(&plans, test);
+    assert(selected == Some(&5u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_keep_the_first_method_and_receipt<'a>(helper: &'a str, other: &'a str)
+    requires helper@ != other@,
+{
+    use state::project_dispatch::{first_named_operation, observed_name};
+    let rows: &[u8] = &[17u8, 23u8, 29u8];
+    let operation = |row: &u8| -> (name: &'a str)
+        ensures name == if *row == 17 { other } else { helper },
+    {
+        if *row == 17 { other } else { helper }
+    };
+    let found = first_named_operation(rows, helper, operation);
+    proof {
+        assert(rows@[0] == 17 && rows@[1] == 23);
+        if let Some(i) = found {
+            if i == 0 {
+                assert(observed_name(rows, operation, i, helper@, true));
+            }
+            if i > 1 {
+                assert(observed_name(rows, operation, 1, helper@, false));
+            }
+        } else {
+            assert(observed_name(rows, operation, 1, helper@, false));
+        }
+    }
+    assert(found == Some(1usize));
+    let empty: [u8; 0] = [];
+    let missing = first_named_operation(&empty, helper, operation);
+    assert(missing.is_none());
+}
+
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_only_require_a_missing_receipt_for_passed_tests(
+    receipt: &u8, unsuccessful: &str,
+)
+    requires unsuccessful@ != "passed"@,
+{
+    use state::project_dispatch::assertion_receipt;
+    let passed_missing = assertion_receipt::<u8>(None, Some("passed"));
+    let failed_missing = assertion_receipt::<u8>(None, Some(unsuccessful));
+    let status_missing = assertion_receipt::<u8>(None, None);
+    let failed_present = assertion_receipt(Some(receipt), Some(unsuccessful));
+    assert(passed_missing == Err::<Option<&u8>, ()>(()));
+    assert(failed_missing == Ok::<Option<&u8>, ()>(None));
+    assert(status_missing == Ok::<Option<&u8>, ()>(None));
+    assert(failed_present == Ok::<Option<&u8>, ()>(Some(receipt)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_compare_operation_and_plan_before_digest(
+    name: &str, plan: &str, wrong: &str, method: &String, error: &String,
+)
+    requires name@ != wrong@, plan@ != wrong@, method@ != wrong@,
+{
+    use state::project_dispatch::assertion_receipt_matches;
+    let bad_operation = assertion_receipt_matches(wrong, name, plan, plan, method.as_str(),
+        || -> Result<String, String> requires false, { Err(error.clone()) });
+    let bad_plan = assertion_receipt_matches(name, name, wrong, plan, method.as_str(),
+        || -> Result<String, String> requires false, { Err(error.clone()) });
+    let bad_method = assertion_receipt_matches(name, name, plan, plan, wrong,
+        || -> (out: Result<String, String>) ensures out == Ok::<String, String>(*method),
+        { Ok(method.clone()) });
+    let accepted = assertion_receipt_matches(name, name, plan, plan, method.as_str(),
+        || -> (out: Result<String, String>) ensures out == Ok::<String, String>(*method),
+        { Ok(method.clone()) });
+    let digest_error = assertion_receipt_matches(name, name, plan, plan, method.as_str(),
+        || -> (out: Result<String, String>) ensures out == Err::<String, String>(*error),
+        { Err(error.clone()) });
+    assert(bad_operation == Ok::<bool, String>(false) && bad_plan == Ok::<bool, String>(false));
+    assert(bad_method == Ok::<bool, String>(false) && accepted == Ok::<bool, String>(true));
+    assert(digest_error == Err::<bool, String>(*error));
+}
+
+#[cfg(verus_keep_ghost)]
 fn duplicate_or_unknown_reports_do_not_consume_a_second_unit(unit: &String, other: &String)
     requires unit != other, vstd::laws_cmp::obeys_cmp::<String>(),
 {
