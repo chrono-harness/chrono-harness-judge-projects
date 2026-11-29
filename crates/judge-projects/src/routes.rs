@@ -9,7 +9,7 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::btree::btree_set_wf;
+use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq))]
@@ -65,22 +65,27 @@ fn pairs<M: Conflict>(a: &[String], b: &[String], cmp: &M) -> (found: bool)
 pub(crate) fn reserve_report<M: Conflict>(
     known: &mut std::collections::BTreeSet<String>, candidate: &String, cmp: &M,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(old(known)),
-    ensures btree_set_wf(final(known)),
-        accepted == (!old(known)@.contains(*candidate) && forall|p:String| old(known)@.contains(p)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(old(known)),
+    ensures btree_set_inv(final(known)),
+        accepted == (!old(known).deep_view().contains(candidate@) && forall|p:String| old(known)@.contains(p)
         ==> !#[trigger] cmp.related(&p,candidate)),
-        final(known)@ == if accepted { old(known)@.insert(*candidate) } else { old(known)@ },
+        final(known).deep_view() == if accepted { old(known).deep_view().insert(candidate@) } else { old(known).deep_view() },
+        !accepted ==> final(known)@ == old(known)@,
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    let mut entries = known.iter();
-    let ghost original = entries.remaining();
+    proof { super::string_order_compares_text(); }
+    let mut entries = vstd::std_specs::iter::VerusForLoopWrapper::new(known.iter());
+    let ghost original = entries.seq();
     let ghost paths = original.unref();
     let ghost mut consumed: int = 0;
     loop
         invariant
-            entries.remaining() == original.skip(consumed), vstd::laws_cmp::obeys_cmp::<String>(), paths.to_set() == old(known)@, known@ == old(known)@,
+            entries.wf(), entries.seq() == original, entries.index() == consumed,
+            paths == original.unref(), paths.len() == original.len(), vstd::laws_cmp::obeys_cmp::<String>(), paths.to_set() == old(known)@, *known == *old(known),
+            btree_set_inv(known), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
             0 <= consumed <= paths.len(),
             forall|j:int| 0 <= j < consumed ==> !#[trigger] cmp.related(&paths[j],candidate),
+            original.len() == old(known)@.len(),
         decreases old(known)@.len() - consumed,
     {
         let Some(path) = entries.next() else {
@@ -93,7 +98,6 @@ pub(crate) fn reserve_report<M: Conflict>(
         proof {
             assert(*path == paths[consumed]);
             consumed = consumed + 1;
-            assert(entries.remaining() =~= original.skip(consumed));
         }
         if cmp.conflicts(path,candidate) {
             assert(old(known)@.contains(*path));

@@ -14,7 +14,7 @@ use vstd::string::StrSliceExecFns;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::btree::btree_set_wf;
+use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
 /// A decoded registry table exposes only the columns named by the caller.
@@ -278,13 +278,14 @@ pub fn registered_assertion_language<T: RegistryColumns>(
 }
 
 pub fn selects_owner(owners: &std::collections::BTreeSet<String>, prefix: &str, id: &str) -> (selected: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(owners),
-    ensures exists|key:String| key@ == prefix@ + ":"@ + id@ && selected == #[trigger] owners@.contains(key),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(owners),
+    ensures selected == owners.deep_view().contains(prefix@ + ":"@ + id@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { super::string_order_compares_text(); }
     let key = owner_key(prefix,id);
     let present = owners.contains(&key);
-    assert(key@ == prefix@ + ":"@ + id@ && present == owners@.contains(key));
+    assert(key@ == prefix@ + ":"@ + id@);
     present
 }
 

@@ -17,11 +17,11 @@ verus! {
 pub(crate) fn report_passed<R, O>(
     executed: &[OperationRow<R, O>], blocked: usize, selected: &[String], tests: &BTreeMap<String, String>,
 ) -> (passed: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), vstd::std_specs::btree::btree_map_inv(tests),
     ensures passed == (blocked == 0
         && (forall|i: int| 0 <= i < executed.len() ==> #[trigger] executed@[i].status@ == "passed"@)
         && all_test_statuses_passed(tests@)
-        && (forall|i: int| 0 <= i < selected.len() ==> selected_test_passed(tests@, #[trigger] selected@[i]))),
+        && (forall|i: int| 0 <= i < selected.len() ==> selected_test_passed(tests.deep_view(), #[trigger] selected@[i]))),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     if blocked != 0 { return false; }

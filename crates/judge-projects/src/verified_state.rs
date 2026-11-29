@@ -66,9 +66,18 @@ pub mod verified_languages;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::btree::{btree_map_wf, btree_set_wf};
+use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
+
+/// String ordering compares contents, including when two allocations hold the same text.
+pub proof fn string_order_compares_text()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+}
 
 /// Finish a Git reader even when evaluation or observation fails.
 pub(crate) fn with_judge_reader<R, C, F, E, O, X>(
@@ -245,27 +254,29 @@ pub fn admit_dispatch_order(order: &[usize], count: usize) -> (result: Result<()
     Ok(())
 }
 
-pub open spec fn selected_test_passed(results: Map<String, String>, test: String) -> bool {
-    results.contains_key(test) && results[test]@ == "passed"@
+pub open spec fn selected_test_passed(results: Map<Seq<char>, Seq<char>>, test: String) -> bool {
+    results.contains_key(test@) && results[test@] == "passed"@
 }
 
 /// Return the actual missing or unsuccessful test so the owning operation can name it.
 pub fn uncovered_test<'a>(
     selected: &'a [String], results: &BTreeMap<String, String>,
 ) -> (missing: Option<&'a String>)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(results),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(results),
     ensures match missing {
         Some(test) => exists|i: int| 0 <= i < selected.len() && #[trigger] selected@[i] == *test
-            && !selected_test_passed(results@, *test)
-            && forall|j: int| 0 <= j < i ==> selected_test_passed(results@, #[trigger] selected@[j]),
-        None => forall|i: int| 0 <= i < selected.len() ==> selected_test_passed(results@, #[trigger] selected@[i]),
+            && !selected_test_passed(results.deep_view(), *test)
+            && forall|j: int| 0 <= j < i ==> selected_test_passed(results.deep_view(), #[trigger] selected@[j]),
+        None => forall|i: int| 0 <= i < selected.len() ==> selected_test_passed(results.deep_view(), #[trigger] selected@[i]),
     },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     let mut i = 0;
     while i < selected.len()
         invariant vstd::laws_cmp::obeys_cmp::<String>(), i <= selected.len(),
-            forall|j: int| 0 <= j < i ==> selected_test_passed(results@, #[trigger] selected@[j]),
+            btree_map_inv(results), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            forall|j: int| 0 <= j < i ==> selected_test_passed(results.deep_view(), #[trigger] selected@[j]),
         decreases selected.len() - i,
     {
         let test = &selected[i];
@@ -289,44 +300,48 @@ pub enum Prerequisites { Passed, Waiting, Blocked }
 /// blocks the operation, including when an earlier predecessor is missing.
 pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, String>)
     -> (out: Prerequisites)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(ids), btree_map_wf(statuses),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(ids), btree_map_inv(statuses),
     ensures
         (out == Prerequisites::Blocked) == (exists|id: String| #[trigger] ids@.contains(id)
-            && statuses@.contains_key(id) && !selected_test_passed(statuses@, id)),
+            && statuses.deep_view().contains_key(id@) && !selected_test_passed(statuses.deep_view(), id)),
         (out == Prerequisites::Passed) == (forall|id: String| #[trigger] ids@.contains(id)
-            ==> selected_test_passed(statuses@, id)),
+            ==> selected_test_passed(statuses.deep_view(), id)),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    let mut iter = ids.iter();
-    let ghost original = iter.remaining();
+    proof { string_order_compares_text(); }
+    let mut iter = vstd::std_specs::iter::VerusForLoopWrapper::new(ids.iter());
+    let ghost original = iter.seq();
     let ghost all_ids = original.unref();
     let ghost mut consumed: int = 0;
     let mut missing = false;
     loop
         invariant
-            iter.remaining() == original.skip(consumed), vstd::laws_cmp::obeys_cmp::<String>(),
+            iter.wf(), iter.seq() == original, iter.index() == consumed,
+            all_ids == original.unref(), all_ids.len() == original.len(), vstd::laws_cmp::obeys_cmp::<String>(),
+            btree_map_inv(statuses), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
             all_ids.to_set() == ids@, 0 <= consumed <= all_ids.len(),
-            missing == (exists|j: int| 0 <= j < consumed && !statuses@.contains_key(#[trigger] all_ids[j])),
-            forall|j: int| 0 <= j < consumed && statuses@.contains_key(#[trigger] all_ids[j])
-                ==> selected_test_passed(statuses@, all_ids[j]),
+            missing == (exists|j: int| 0 <= j < consumed && !statuses.deep_view().contains_key(#[trigger] all_ids[j]@)),
+            forall|j: int| 0 <= j < consumed && statuses.deep_view().contains_key(#[trigger] all_ids[j]@)
+                ==> selected_test_passed(statuses.deep_view(), all_ids[j]),
+            original.len() == ids@.len(),
         decreases ids@.len() - consumed,
     {
         let Some(id) = iter.next() else {
             assert forall|id: String| #[trigger] ids@.contains(id)
-                implies (!statuses@.contains_key(id) || selected_test_passed(statuses@, id)) by {
+                implies (!statuses.deep_view().contains_key(id@) || selected_test_passed(statuses.deep_view(), id)) by {
                 assert(all_ids.contains(id));
                 let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
                 assert(all_ids[j] == id);
             }
-            assert(missing == (exists|id: String| #[trigger] ids@.contains(id) && !statuses@.contains_key(id))) by {
+            assert(missing == (exists|id: String| #[trigger] ids@.contains(id) && !statuses.deep_view().contains_key(id@))) by {
                 if missing {
-                    let j = choose|j: int| 0 <= j < consumed && !statuses@.contains_key(#[trigger] all_ids[j]);
+                    let j = choose|j: int| 0 <= j < consumed && !statuses.deep_view().contains_key(#[trigger] all_ids[j]@);
                     assert(ids@.contains(all_ids[j]));
                 } else {
-                    assert forall|id: String| #[trigger] ids@.contains(id) implies statuses@.contains_key(id) by {
+                    assert forall|id: String| #[trigger] ids@.contains(id) implies statuses.deep_view().contains_key(id@) by {
                         assert(all_ids.contains(id));
                         let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
-                        assert(statuses@.contains_key(all_ids[j]));
+                        assert(statuses.deep_view().contains_key(all_ids[j]@));
                     }
                 }
             }
@@ -335,7 +350,6 @@ pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, S
         proof {
             assert(*id == all_ids[consumed]);
             consumed = consumed + 1;
-            assert(iter.remaining() =~= original.skip(consumed));
         }
         assert(all_ids[consumed - 1] == *id);
         match statuses.get(id) {
@@ -353,15 +367,16 @@ pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, S
 /// Record one test's actual operations, preserving all other selected tests.
 pub fn record_executed_test(tests: &mut BTreeMap<String, String>, test: &String,
     operations: &[String], statuses: &BTreeMap<String, String>)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(old(tests)), btree_map_wf(statuses),
-    ensures btree_map_wf(final(tests)),
-        final(tests)@.dom() == old(tests)@.dom().insert(*test),
-        final(tests)@[*test]@ == if forall|i: int| 0 <= i < operations.len()
-            ==> selected_test_passed(statuses@, #[trigger] operations@[i]) { "passed"@ } else { "failed"@ },
-        forall|other: String| other != *test && old(tests)@.contains_key(other)
-            ==> #[trigger] final(tests)@[other] == old(tests)@[other],
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(tests)), btree_map_inv(statuses),
+    ensures btree_map_inv(final(tests)),
+        final(tests).deep_view().dom() == old(tests).deep_view().dom().insert(test@),
+        final(tests).deep_view()[test@] == if forall|i: int| 0 <= i < operations.len()
+            ==> selected_test_passed(statuses.deep_view(), #[trigger] operations@[i]) { "passed"@ } else { "failed"@ },
+        forall|other: Seq<char>| other != test@ && old(tests).deep_view().contains_key(other)
+            ==> #[trigger] final(tests).deep_view()[other] == old(tests).deep_view()[other],
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     let status = if uncovered_test(operations, statuses).is_none() { "passed" } else { "failed" };
     tests.insert(test.clone(), status.to_string());
 }
@@ -417,24 +432,25 @@ pub fn record_removal(
     removed: &mut BTreeMap<String, Option<String>>, sources: &mut BTreeMap<String, Vec<String>>,
     id: &String, replacement: &Option<String>, source: &str,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(old(removed)), btree_map_wf(old(sources)),
-    ensures btree_map_wf(final(removed)), btree_map_wf(final(sources)),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(removed)), btree_map_inv(old(sources)),
+    ensures btree_map_inv(final(removed)), btree_map_inv(final(sources)),
 
-        accepted == (!old(removed)@.contains_key(*id) || same_target(old(removed)@[*id], *replacement)),
-        accepted ==> final(removed)@.dom() == old(removed)@.dom().insert(*id),
-        accepted ==> same_target(final(removed)@[*id], *replacement),
-        accepted ==> forall|other: String| other != *id && old(removed)@.contains_key(other) ==>
-            #[trigger] final(removed)@[other] == old(removed)@[other],
-        accepted ==> final(sources)@.dom() == old(sources)@.dom().insert(*id),
-        accepted ==> final(sources)@[*id]@.len() ==
-            (if old(sources)@.contains_key(*id) { old(sources)@[*id]@.len() } else { 0 }) + 1,
-        accepted ==> final(sources)@[*id]@.last()@ == source@,
-        accepted && old(sources)@.contains_key(*id) ==> final(sources)@[*id]@.drop_last() == old(sources)@[*id]@,
-        accepted ==> forall|other: String| other != *id && old(sources)@.contains_key(other) ==>
-            #[trigger] final(sources)@[other] == old(sources)@[other],
-        !accepted ==> final(removed)@ == old(removed)@ && final(sources)@ == old(sources)@,
+        accepted == (!old(removed).deep_view().contains_key(id@) || old(removed).deep_view()[id@] == replacement.deep_view()),
+        accepted ==> final(removed).deep_view().dom() == old(removed).deep_view().dom().insert(id@),
+        accepted ==> final(removed).deep_view()[id@] == replacement.deep_view(),
+        accepted ==> forall|other: Seq<char>| other != id@ && old(removed).deep_view().contains_key(other) ==>
+            #[trigger] final(removed).deep_view()[other] == old(removed).deep_view()[other],
+        accepted ==> final(sources).deep_view().dom() == old(sources).deep_view().dom().insert(id@),
+        accepted ==> final(sources).deep_view()[id@].len() ==
+            (if old(sources).deep_view().contains_key(id@) { old(sources).deep_view()[id@].len() } else { 0 }) + 1,
+        accepted ==> final(sources).deep_view()[id@].last() == source@,
+        accepted && old(sources).deep_view().contains_key(id@) ==> final(sources).deep_view()[id@].drop_last() == old(sources).deep_view()[id@],
+        accepted ==> forall|other: Seq<char>| other != id@ && old(sources).deep_view().contains_key(other) ==>
+            #[trigger] final(sources).deep_view()[other] == old(sources).deep_view()[other],
+        !accepted ==> final(removed).deep_view() == old(removed).deep_view() && final(sources).deep_view() == old(sources).deep_view(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     if let Some(previous) = removed.get(id) {
         if !same_replacement(previous,replacement) { return false; }
     } else {
@@ -446,6 +462,7 @@ pub fn record_removal(
     }
     let mut names = sources.remove(id).unwrap_or(Vec::new());
     names.push(source.to_string());
+    assert(names.deep_view() =~= names@.map_values(|v: String| v@));
     sources.insert(id.clone(), names);
     true
 }
@@ -454,34 +471,37 @@ pub fn record_removal(
 pub(crate) fn admit_report_unit(
     seen: &mut BTreeSet<String>, unit: &String, declared: bool, valid_digest: bool,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(old(seen)),
-    ensures btree_set_wf(final(seen)),
-        accepted == (declared && valid_digest && !old(seen)@.contains(*unit)),
-        accepted ==> final(seen)@ == old(seen)@.insert(*unit),
-        !accepted ==> final(seen)@ == old(seen)@,
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(old(seen)),
+    ensures btree_set_inv(final(seen)),
+        accepted == (declared && valid_digest && !old(seen).deep_view().contains(unit@)),
+        accepted ==> final(seen).deep_view() == old(seen).deep_view().insert(unit@),
+        !accepted ==> final(seen).deep_view() == old(seen).deep_view(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     if !declared || !valid_digest { return false; }
     seen.insert(unit.clone())
 }
 
 pub(crate) fn required_units_present(required: &[String], seen: &BTreeSet<String>) -> (complete: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(seen),
-    ensures complete == (forall|i: int| 0 <= i < required.len() ==> seen@.contains(#[trigger] required@[i])),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(seen),
+    ensures complete == (forall|i: int| 0 <= i < required.len() ==> seen.deep_view().contains(#[trigger] required@[i]@)),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     let mut i = 0;
     while i < required.len()
         invariant vstd::laws_cmp::obeys_cmp::<String>(), i <= required.len(),
-            forall|j: int| 0 <= j < i ==> seen@.contains(#[trigger] required@[j]),
+            btree_set_inv(seen), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            forall|j: int| 0 <= j < i ==> seen.deep_view().contains(#[trigger] required@[j]@),
         decreases required.len() - i,
     {
         let unit = &required[i];
         if !seen.contains(unit) {
-            assert(!seen@.contains(required@[i as int]));
+            assert(!seen.deep_view().contains(required@[i as int]@));
             return false;
         }
-        assert(seen@.contains(required@[i as int]));
+        assert(seen.deep_view().contains(required@[i as int]@));
         i += 1;
     }
     true
@@ -706,19 +726,21 @@ pub open spec fn all_test_statuses_passed(results: Map<String, String>) -> bool 
 }
 
 pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(tests),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(tests),
     ensures passed == all_test_statuses_passed(tests@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    let mut statuses = tests.values();
-    let ghost original = statuses.remaining();
+    let mut statuses = vstd::std_specs::iter::VerusForLoopWrapper::new(tests.values());
+    let ghost original = statuses.seq();
     let ghost all_statuses = original.unref();
     let ghost mut consumed: int = 0;
     loop
         invariant
-            statuses.remaining() == original.skip(consumed), 0 <= consumed <= all_statuses.len(),
+            statuses.wf(), statuses.seq() == original, statuses.index() == consumed,
+            all_statuses == original.unref(), all_statuses.len() == original.len(), 0 <= consumed <= all_statuses.len(),
             all_statuses.to_set() == tests@.values(),
             forall|j: int| 0 <= j < consumed ==> #[trigger] all_statuses[j]@ == "passed"@,
+            original.len() == tests@.dom().len(),
         decreases tests@.dom().len() - consumed,
     {
         let Some(status) = statuses.next() else {
@@ -732,7 +754,6 @@ pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: b
         proof {
             assert(*status == all_statuses[consumed]);
             consumed = consumed + 1;
-            assert(statuses.remaining() =~= original.skip(consumed));
         }
         if status.as_str() != "passed" {
             assert(tests@.values().contains(*status));
@@ -745,47 +766,67 @@ pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: b
 pub fn unit_test_results_complete(
     owned: &BTreeSet<String>, tests: &BTreeMap<String, String>,
 ) -> (complete: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(tests), btree_set_wf(owned),
-    ensures complete == (tests@.dom() == owned@
-        && forall|id: String| owned@.contains(id) ==> selected_test_passed(tests@, id)),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(tests), btree_set_inv(owned),
+    ensures complete == (tests.deep_view().dom() == owned.deep_view()
+        && forall|id: String| owned@.contains(id) ==> selected_test_passed(tests.deep_view(), id)),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    broadcast use vstd::set::Set::lemma_map_contains;
+    proof {
+        let text = |key: String| key.deep_view();
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(*tests);
+        assert(owned@.injective_on(text));
+        assert(tests@.dom().injective_on(text));
+        vstd::set_lib::lemma_map_size(owned@, owned.deep_view(), text);
+        vstd::set_lib::lemma_map_size(tests@.dom(), tests.deep_view().dom(), text);
+    }
     if owned.len() != tests.len() {
         return false;
     }
-    let mut ids = owned.iter();
-    let ghost original = ids.remaining();
+    let mut ids = vstd::std_specs::iter::VerusForLoopWrapper::new(owned.iter());
+    let ghost original = ids.seq();
     let ghost all_ids = original.unref();
     let ghost mut consumed: int = 0;
     loop
         invariant
-            ids.remaining() == original.skip(consumed),
+            ids.wf(), ids.seq() == original, ids.index() == consumed,
+            all_ids == original.unref(), all_ids.len() == original.len(),
             vstd::laws_cmp::obeys_cmp::<String>(),
             tests@.dom().len() == owned@.len(),
+            btree_map_inv(tests), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            tests.deep_view().dom().len() == owned.deep_view().len(),
             all_ids.to_set() == owned@,
             0 <= consumed <= all_ids.len(),
-            forall|j: int| 0 <= j < consumed ==> selected_test_passed(tests@, #[trigger] all_ids[j]),
+            forall|j: int| 0 <= j < consumed ==> selected_test_passed(tests.deep_view(), #[trigger] all_ids[j]),
+            original.len() == owned@.len(),
         decreases owned@.len() - consumed,
     {
         let Some(id) = ids.next() else {
-            assert forall|id: String| owned@.contains(id) implies selected_test_passed(tests@, id) by {
+            assert forall|id: String| owned@.contains(id) implies selected_test_passed(tests.deep_view(), id) by {
                 assert(all_ids.contains(id));
                 let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
-                assert(selected_test_passed(tests@, all_ids[j]));
+                assert(selected_test_passed(tests.deep_view(), all_ids[j]));
             }
-            proof { vstd::set_lib::lemma_subset_equality(owned@, tests@.dom()); }
+            proof {
+                assert forall|text: Seq<char>| owned.deep_view().contains(text) implies
+                    tests.deep_view().dom().contains(text) by {
+                    let key = choose|key: String| owned@.contains(key) && #[trigger] key.deep_view() == text;
+                    assert(selected_test_passed(tests.deep_view(), key));
+                }
+                vstd::set_lib::lemma_subset_equality(owned.deep_view(), tests.deep_view().dom());
+            }
             return true;
         };
         proof {
             assert(*id == all_ids[consumed]);
             consumed = consumed + 1;
-            assert(ids.remaining() =~= original.skip(consumed));
         }
         let passed = match tests.get(id) {
             Some(status) => status.as_str() == "passed",
             None => false,
         };
-        assert(passed == selected_test_passed(tests@, *id));
+        assert(passed == selected_test_passed(tests.deep_view(), *id));
         assert(all_ids[consumed - 1] == *id);
         if !passed {
             assert(owned@.contains(*id));
