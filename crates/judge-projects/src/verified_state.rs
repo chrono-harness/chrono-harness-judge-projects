@@ -63,21 +63,14 @@ pub mod runtime_session;
 pub mod verified_languages;
 
 #[cfg(verus_keep_ghost)]
+pub use self::pair_checks::string_order_compares_text;
+#[cfg(verus_keep_ghost)]
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
-
-/// String ordering compares contents, including when two allocations hold the same text.
-pub proof fn string_order_compares_text()
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
-{
-    reveal(vstd::laws_cmp::obeys_cmp_ord);
-    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
-}
 
 /// Finish a Git reader even when evaluation or observation fails.
 pub(crate) fn with_judge_reader<R, C, F, E, O, X>(
@@ -309,14 +302,14 @@ pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, S
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     proof { string_order_compares_text(); }
-    let mut iter = vstd::std_specs::iter::VerusForLoopWrapper::new(ids.iter());
-    let ghost original = iter.seq();
+    let mut iter = ids.iter();
+    let ghost original = iter.remaining();
     let ghost all_ids = original.unref();
     let ghost mut consumed: int = 0;
     let mut missing = false;
     loop
         invariant
-            iter.wf(), iter.seq() == original, iter.index() == consumed,
+            iter.remaining() == original.skip(consumed),
             all_ids == original.unref(), all_ids.len() == original.len(), vstd::laws_cmp::obeys_cmp::<String>(),
             btree_map_inv(statuses), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
             all_ids.to_set() == ids@, 0 <= consumed <= all_ids.len(),
@@ -350,6 +343,7 @@ pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, S
         proof {
             assert(*id == all_ids[consumed]);
             consumed = consumed + 1;
+            assert(iter.remaining() =~= original.skip(consumed));
         }
         assert(all_ids[consumed - 1] == *id);
         match statuses.get(id) {
@@ -730,13 +724,13 @@ pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: b
     ensures passed == all_test_statuses_passed(tests@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    let mut statuses = vstd::std_specs::iter::VerusForLoopWrapper::new(tests.values());
-    let ghost original = statuses.seq();
+    let mut statuses = tests.values();
+    let ghost original = statuses.remaining();
     let ghost all_statuses = original.unref();
     let ghost mut consumed: int = 0;
     loop
         invariant
-            statuses.wf(), statuses.seq() == original, statuses.index() == consumed,
+            statuses.remaining() == original.skip(consumed),
             all_statuses == original.unref(), all_statuses.len() == original.len(), 0 <= consumed <= all_statuses.len(),
             all_statuses.to_set() == tests@.values(),
             forall|j: int| 0 <= j < consumed ==> #[trigger] all_statuses[j]@ == "passed"@,
@@ -754,6 +748,7 @@ pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: b
         proof {
             assert(*status == all_statuses[consumed]);
             consumed = consumed + 1;
+            assert(statuses.remaining() =~= original.skip(consumed));
         }
         if status.as_str() != "passed" {
             assert(tests@.values().contains(*status));
@@ -784,13 +779,13 @@ pub fn unit_test_results_complete(
     if owned.len() != tests.len() {
         return false;
     }
-    let mut ids = vstd::std_specs::iter::VerusForLoopWrapper::new(owned.iter());
-    let ghost original = ids.seq();
+    let mut ids = owned.iter();
+    let ghost original = ids.remaining();
     let ghost all_ids = original.unref();
     let ghost mut consumed: int = 0;
     loop
         invariant
-            ids.wf(), ids.seq() == original, ids.index() == consumed,
+            ids.remaining() == original.skip(consumed),
             all_ids == original.unref(), all_ids.len() == original.len(),
             vstd::laws_cmp::obeys_cmp::<String>(),
             tests@.dom().len() == owned@.len(),
@@ -821,6 +816,7 @@ pub fn unit_test_results_complete(
         proof {
             assert(*id == all_ids[consumed]);
             consumed = consumed + 1;
+            assert(ids.remaining() =~= original.skip(consumed));
         }
         let passed = match tests.get(id) {
             Some(status) => status.as_str() == "passed",

@@ -74,13 +74,13 @@ pub(crate) fn reserve_report<M: Conflict>(
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     proof { super::string_order_compares_text(); }
-    let mut entries = vstd::std_specs::iter::VerusForLoopWrapper::new(known.iter());
-    let ghost original = entries.seq();
+    let mut entries = known.iter();
+    let ghost original = entries.remaining();
     let ghost paths = original.unref();
     let ghost mut consumed: int = 0;
     loop
         invariant
-            entries.wf(), entries.seq() == original, entries.index() == consumed,
+            entries.remaining() == original.skip(consumed),
             paths == original.unref(), paths.len() == original.len(), vstd::laws_cmp::obeys_cmp::<String>(), paths.to_set() == old(known)@, *known == *old(known),
             btree_set_inv(known), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
             0 <= consumed <= paths.len(),
@@ -98,6 +98,7 @@ pub(crate) fn reserve_report<M: Conflict>(
         proof {
             assert(*path == paths[consumed]);
             consumed = consumed + 1;
+            assert(entries.remaining() =~= original.skip(consumed));
         }
         if cmp.conflicts(path,candidate) {
             assert(old(known)@.contains(*path));

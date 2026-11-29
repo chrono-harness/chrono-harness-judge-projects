@@ -17,6 +17,15 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+/// String ordering compares contents, including when two allocations hold the same text.
+pub proof fn string_order_compares_text()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+}
+
 /// A decoded registry table exposes only the columns named by the caller.
 pub trait RegistryColumns {
     spec fn height(&self) -> nat;
@@ -282,7 +291,7 @@ pub fn selects_owner(owners: &std::collections::BTreeSet<String>, prefix: &str, 
     ensures selected == owners.deep_view().contains(prefix@ + ":"@ + id@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    proof { super::string_order_compares_text(); }
+    proof { string_order_compares_text(); }
     let key = owner_key(prefix,id);
     let present = owners.contains(&key);
     assert(key@ == prefix@ + ":"@ + id@);

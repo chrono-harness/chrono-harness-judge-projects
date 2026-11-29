@@ -18,6 +18,8 @@
 
 项目判官的响应决策由 `verify.project-state` 和 `verify.project-state-tests` 核验。`projects.owner-check` 执行同源响应预期和模拟 reader 的顺序测试。证明接受实际 Git reader 和项目执行器返回的结果，按已观察的阶段保留事实和首错。进程收尾使用 reader 的原有接口，Serde 负责读取和写出协议字段，固定 Verus vstd 提供字符串与 Vec 的契约。
 
+报告按字符串内容关联测试、单元和删除记录。升级 Verus 时，用 `String::deep_view()` 验证集合中的键和值。检查查询成功、缺失、重复和拒绝后的集合内容。运行端从 `BTreeMap::new()` 创建测试状态表并逐项写入；读取 JSON 时，锁定的 `serde_core` 1.0.228 也在 `MapVisitor::visit_map` 中从空表逐项插入。这个构造路径提供证明入口要求的树不变量。迭代器证明从实际迭代器固定条目，用集合的实际长度证明终止。
+
 ## 开发机检查原件
 
 本地检查使用 runner 登记的原件供单元报告、汇总和排错读取。保留期限由本仓 `.chrono-harness/retention.json` 决定，初始窗口为 24 小时。首次启用时运行 `mise run harness-setup` 初始化缺失的策略，并将该文件提交到本仓。以后由宿主管理，切换模板选项时仍可供其他生产者使用。需要长期使用的报告和原件应在窗口内复制到持久存储。维护回收已经到期且引用已释放的原件。启用前生成的未登记文件由原生产者负责。

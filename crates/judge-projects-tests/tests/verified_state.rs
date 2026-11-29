@@ -40,6 +40,7 @@ fn assertion_helpers_use_only_the_selected_test_plan(test: &String, other: &Stri
     use state::project_dispatch::selected_assertion_plan;
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     let mut plans = std::collections::BTreeMap::new();
     plans.insert(other.clone(), 8u8);
@@ -47,6 +48,17 @@ fn assertion_helpers_use_only_the_selected_test_plan(test: &String, other: &Stri
     assert(unselected.is_none());
     plans.insert(test.clone(), 5u8);
     let selected = selected_assertion_plan(&plans, test);
+    proof {
+        reveal(vstd::std_specs::btree::btree_map_deep_view_impl);
+        let key = choose|k: String| plans@.contains_key(k) && #[trigger] k.deep_view() == test@;
+        assert(plans@.contains_key(key));
+        assert(plans@[key] == 5u8);
+        if let Some(value) = selected {
+            let observed = choose|k: String| #[trigger] plans@.contains_key(k)
+                && k@ == test@ && plans@[k] == *value;
+            assert(observed == key);
+        }
+    }
     assert(selected == Some(&5u8));
 }
 
@@ -129,6 +141,7 @@ fn duplicate_or_unknown_reports_do_not_consume_a_second_unit(unit: &String, othe
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     let mut seen = std::collections::BTreeSet::new();
     let accepted = state::admit_report_unit(&mut seen, unit, true, true);
@@ -602,6 +615,7 @@ fn retirement_obligations_keep_the_order_and_original_target()
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     proof { reveal_strlit("passed"); reveal_strlit("failed"); assert("passed"@[0] != "failed"@[0]); }
     let original = "test:old".to_string();
@@ -645,6 +659,7 @@ fn unit_test_results_require_exact_ownership_and_success()
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     let mut owned = std::collections::BTreeSet::new();
     let mut tests = std::collections::BTreeMap::new();
@@ -688,6 +703,7 @@ fn whole_report_distinguishes_blocked_failed_error_and_unselected_tests()
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     broadcast use vstd::array::group_array_axioms;
     proof {
@@ -851,6 +867,7 @@ fn prerequisite_and_test_outcomes_use_only_the_named_operations(
     use state::Prerequisites::{Blocked, Passed, Waiting};
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     let mut statuses = std::collections::BTreeMap::new();
     let mut tests = std::collections::BTreeMap::new();
@@ -907,6 +924,7 @@ fn selected_outcome_covers_only_the_selected_ids()
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
     proof { state::string_order_compares_text(); }
     let mut selected = Vec::new();
     let mut results = std::collections::BTreeMap::new();
