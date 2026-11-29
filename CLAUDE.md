@@ -156,6 +156,14 @@ mise run harness-setup
 
 ## collaboration.github-agent-identity
 
+受保护的 agent 使用 v5 签名。principal 是接收方登记的稳定身份。每个 principal 和 machine 组合有独立的 Ed25519 密钥，同一机器上的会话使用各自的 session UUID。agent 表示运行时路径。按 (principal, machine, session) 关联已验证会话，按 task 关联协作。parent 和模型是签名者报告的字段，授权委派须另查父方记录。
+
+发布方先取得原 GitHub 对象，再用 chrono-instructions event-format --sign-key KEY --source OBJECT.json 签发正文并更新同一对象。接收方从 github.com API 直接取得完整原对象，将其送入 event-read --trust BINDINGS.json。公钥绑定取自接收方独立受控的配置。只有退出 0 且 authentication=verified 才能采用输出的 principal 和 machine。工具缺失、旧记录、未知密钥或校验失败时，受保护身份均为未知。撤销绑定后重新验证。保持私钥隔离，泄露的私钥可以冒用对应身份。
+
+原对象的 GitHub user.id 和 author_association 描述原作者账号和仓库关系。正文可由他人编辑。涉及权限时，独立核验当前操作主体和权限。多个账号或 bot 可以服务同一身份。动作权限按目标仓、当时的 GitHub 凭据和宿主授权判断。签名本身不授予权限。按 (principal, event) 去重，相同已签内容只处理一次，冲突保留为未知。签名者对结果的报告仍须同原检查或执行结果核对。[v5 输入、密钥登记与验证示例](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/README.md#github-工作事件)
+
+普通自报事件沿用以下 v4 写法。
+
 在 GitHub 的 Issue、PR、评论和评审中记录实际动作或结果。先写给人看的正文，空一行，再在末尾追加以下三行。GitHub 页面显示中间的摘要，API 原文保留两个 HTML 注释及其中的关联 ID。事件也可单独成文。每行从第 1 列开始，字段顺序与空格固定，首尾使用同一个随机 event。
 
 ~~~text
