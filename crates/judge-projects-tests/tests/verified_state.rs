@@ -17,8 +17,6 @@ use chrono_judge_projects::execute_query;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg(verus_keep_ghost)]
-use vstd::contrib::exec_spec::ExecSpecEq;
 
 #[cfg(verus_keep_ghost)]
 #[path = "proof_support/judge-routes/support/tool.rs"]
@@ -403,7 +401,7 @@ fn reciprocal_pair_lookup_chooses_the_forward_link_and_preserves_both_row_identi
 
     use state::pair_checks::{lookup_pair, PairLookupError};
     let lookup = |id: &str| -> (r: Option<u8>) ensures r == (if id@ == "test"@ {Some(17u8)} else {None}), {
-        if <&str>::exec_eq(id, "test") {Some(17)} else {None}
+        if id == "test" {Some(17)} else {None}
     };
     let observed = lookup_pair(2u8, Some("test"), Some("other"), lookup);
     assert(observed == Ok::<_, PairLookupError>((2u8, 17u8)));
@@ -1005,14 +1003,14 @@ fn blocked_is_terminal_without_a_process_and_unknown_receipts_stay_unknown() {
     let blocked_known = state::terminal(&blocked);
     assert(blocked_known);
     let completed = state::operation_state(&blocked);
-    let exact_completed = <&str>::exec_eq(completed, "completed");
+    let exact_completed = completed == "completed";
     assert(exact_completed);
     let claimed_success = state::OperationObservation { status: "passed", process_terminal: None };
     let no_receipt = state::terminal(&claimed_success);
     assert(!no_receipt);
     let returned_unknown = state::OperationObservation { status: "passed", process_terminal: Some(false) };
     let unknown = state::operation_state(&returned_unknown);
-    let exact_unknown = <&str>::exec_eq(unknown, "unknown");
+    let exact_unknown = unknown == "unknown";
     assert(exact_unknown);
 }
 
@@ -1081,7 +1079,7 @@ fn original_identity_requires_the_complete_digest_and_exact_length() {
     assert(case.is_err());
     match case {
         Err(message) => {
-            let exact = <&str>::exec_eq(message, "operation original differs from the actual process result");
+            let exact = message == "operation original differs from the actual process result";
             assert(exact);
         },
         Ok(()) => { assert(false); },

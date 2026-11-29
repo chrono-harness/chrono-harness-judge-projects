@@ -33,8 +33,8 @@ fn severity_rank(status: &Status) -> (rank: u8)
 
 pub fn append_finding<F>(status: &mut Status, findings: &mut Vec<F>, level: Status, finding: F)
     ensures
-        *status == if severity(level) > severity(*old(status)) { level } else { *old(status) },
-        findings@ == old(findings)@.push(finding),
+        *final(status) == if severity(level) > severity(*old(status)) { level } else { *old(status) },
+        final(findings)@ == old(findings)@.push(finding),
 {
     if severity_rank(&level) > severity_rank(status) {
         *status = level;
@@ -82,13 +82,13 @@ pub fn record_judge_result(
     result: Result<(), String>, status: &mut Status, findings: &mut Vec<Finding>,
 )
     ensures match result {
-        Ok(()) => *status == *old(status) && findings@ == old(findings)@,
+        Ok(()) => *final(status) == *old(status) && final(findings)@ == old(findings)@,
         Err(message) => {
-            &&& *status == if *old(status) == Status::Error { Status::Error } else { Status::Fail }
-            &&& findings@.len() == old(findings)@.len() + 1
-            &&& findings@.drop_last() == old(findings)@
+            &&& *final(status) == if *old(status) == Status::Error { Status::Error } else { Status::Fail }
+            &&& final(findings)@.len() == old(findings)@.len() + 1
+            &&& final(findings)@.drop_last() == old(findings)@
             &&& {
-                let finding = findings@.last();
+                let finding = final(findings)@.last();
                 &&& finding.message == message
                 &&& has_finding_code(message@, finding.code@)
                 &&& finding.level@ == "error"@
@@ -113,7 +113,7 @@ pub fn record_judge_result(
 }
 
 pub fn execution_status(status: &mut Status, has_errors: bool)
-    ensures *status == if has_errors { Status::Error } else { *old(status) },
+    ensures *final(status) == if has_errors { Status::Error } else { *old(status) },
 {
     if has_errors {
         *status = Status::Error;
@@ -135,9 +135,9 @@ pub trait Components<'a> {
     spec fn rest(&self) -> Seq<Seq<u8>>;
     fn next_component(&mut self) -> (next: Option<&'a [u8]>)
         ensures match next {
-            None => old(self).rest().len() == 0 && self.rest().len() == 0,
+            None => old(self).rest().len() == 0 && final(self).rest().len() == 0,
             Some(bytes) => old(self).rest().len() > 0 && bytes@ == old(self).rest()[0]
-                && self.rest() == old(self).rest().skip(1),
+                && final(self).rest() == old(self).rest().skip(1),
         };
 }
 

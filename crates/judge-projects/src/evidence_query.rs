@@ -7,7 +7,6 @@ use super::{
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_state::{OperationRow, test_statuses_pass, uncovered_test};
 use std::collections::BTreeMap;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -32,7 +31,7 @@ pub(crate) fn report_passed<R, O>(
             forall|j: int| 0 <= j < i ==> #[trigger] executed@[j].status@ == "passed"@,
         decreases executed.len() - i,
     {
-        if !<&str>::exec_eq(executed[i].status.as_str(), "passed") { return false; }
+        if executed[i].status.as_str() != "passed" { return false; }
         i += 1;
     }
     test_statuses_pass(tests) && uncovered_test(selected, tests).is_none()

@@ -1,7 +1,6 @@
 //! 执行原件的终态、完整身份和保留决策；实际 IO 由 state 所有者执行。
 #![allow(unexpected_cfgs)]
 use std::collections::{BTreeMap, BTreeSet};
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -62,6 +61,12 @@ pub mod runtime_session;
 #[cfg(verus_keep_ghost)]
 #[path = "verified_languages.rs"]
 pub mod verified_languages;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::{btree_map_wf, btree_set_wf};
 
 verus! {
 
@@ -169,7 +174,7 @@ pub fn operation_receipt<'a,R,O>(rows: &'a [OperationRow<R,O>], operation: &str,
             forall|j: int| 0 <= j < i && #[trigger] rows@[j].operation@ == operation@ ==> found == Some(j as usize),
         decreases rows.len() - i,
     {
-        if <&str>::exec_eq(rows[i].operation.as_str(),operation) {
+        if rows[i].operation.as_str() == operation {
             if let Some(n) = found {
                 assert(n < i && rows@[n as int].operation@ == operation@ && rows@[i as int].operation@ == operation@);
                 return None;
@@ -180,7 +185,7 @@ pub fn operation_receipt<'a,R,O>(rows: &'a [OperationRow<R,O>], operation: &str,
     }
     let Some(n) = found else { return None; };
     let row = &rows[n];
-    if !<&str>::exec_eq(row.status.as_str(),"passed") || row.error.is_some() { return None; }
+    if row.status.as_str() != "passed" || row.error.is_some() { return None; }
     row.receipt.as_ref()
 }
 
@@ -248,7 +253,7 @@ pub open spec fn selected_test_passed(results: Map<String, String>, test: String
 pub fn uncovered_test<'a>(
     selected: &'a [String], results: &BTreeMap<String, String>,
 ) -> (missing: Option<&'a String>)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(results),
     ensures match missing {
         Some(test) => exists|i: int| 0 <= i < selected.len() && #[trigger] selected@[i] == *test
             && !selected_test_passed(results@, *test)
@@ -265,7 +270,7 @@ pub fn uncovered_test<'a>(
     {
         let test = &selected[i];
         let passed = match results.get(test) {
-            Some(status) => <&str>::exec_eq(status.as_str(), "passed"),
+            Some(status) => status.as_str() == "passed",
             None => false,
         };
         if !passed {
@@ -284,7 +289,7 @@ pub enum Prerequisites { Passed, Waiting, Blocked }
 /// blocks the operation, including when an earlier predecessor is missing.
 pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, String>)
     -> (out: Prerequisites)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(ids), btree_map_wf(statuses),
     ensures
         (out == Prerequisites::Blocked) == (exists|id: String| #[trigger] ids@.contains(id)
             && statuses@.contains_key(id) && !selected_test_passed(statuses@, id)),
@@ -293,41 +298,50 @@ pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, S
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut iter = ids.iter();
+    let ghost original = iter.remaining();
+    let ghost all_ids = original.unref();
+    let ghost mut consumed: int = 0;
     let mut missing = false;
     loop
-        invariant vstd::laws_cmp::obeys_cmp::<String>(),
-            iter@.1.to_set() == ids@, 0 <= iter@.0 <= iter@.1.len(),
-            missing == (exists|j: int| 0 <= j < iter@.0 && !statuses@.contains_key(#[trigger] iter@.1[j])),
-            forall|j: int| 0 <= j < iter@.0 && statuses@.contains_key(#[trigger] iter@.1[j])
-                ==> selected_test_passed(statuses@, iter@.1[j]),
-        decreases iter@.1.len() - iter@.0,
+        invariant
+            iter.remaining() == original.skip(consumed), vstd::laws_cmp::obeys_cmp::<String>(),
+            all_ids.to_set() == ids@, 0 <= consumed <= all_ids.len(),
+            missing == (exists|j: int| 0 <= j < consumed && !statuses@.contains_key(#[trigger] all_ids[j])),
+            forall|j: int| 0 <= j < consumed && statuses@.contains_key(#[trigger] all_ids[j])
+                ==> selected_test_passed(statuses@, all_ids[j]),
+        decreases ids@.len() - consumed,
     {
         let Some(id) = iter.next() else {
             assert forall|id: String| #[trigger] ids@.contains(id)
                 implies (!statuses@.contains_key(id) || selected_test_passed(statuses@, id)) by {
-                assert(iter@.1.contains(id));
-                let j = choose|j: int| 0 <= j < iter@.1.len() && iter@.1[j] == id;
-                assert(iter@.1[j] == id);
+                assert(all_ids.contains(id));
+                let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
+                assert(all_ids[j] == id);
             }
             assert(missing == (exists|id: String| #[trigger] ids@.contains(id) && !statuses@.contains_key(id))) by {
                 if missing {
-                    let j = choose|j: int| 0 <= j < iter@.0 && !statuses@.contains_key(#[trigger] iter@.1[j]);
-                    assert(ids@.contains(iter@.1[j]));
+                    let j = choose|j: int| 0 <= j < consumed && !statuses@.contains_key(#[trigger] all_ids[j]);
+                    assert(ids@.contains(all_ids[j]));
                 } else {
                     assert forall|id: String| #[trigger] ids@.contains(id) implies statuses@.contains_key(id) by {
-                        assert(iter@.1.contains(id));
-                        let j = choose|j: int| 0 <= j < iter@.1.len() && iter@.1[j] == id;
-                        assert(statuses@.contains_key(iter@.1[j]));
+                        assert(all_ids.contains(id));
+                        let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
+                        assert(statuses@.contains_key(all_ids[j]));
                     }
                 }
             }
             return if missing { Prerequisites::Waiting } else { Prerequisites::Passed };
         };
-        assert(iter@.1[iter@.0 - 1] == *id);
+        proof {
+            assert(*id == all_ids[consumed]);
+            consumed = consumed + 1;
+            assert(iter.remaining() =~= original.skip(consumed));
+        }
+        assert(all_ids[consumed - 1] == *id);
         match statuses.get(id) {
             None => { missing = true; },
             Some(s) => {
-                if !<&str>::exec_eq(s.as_str(), "passed") {
+                if s.as_str() != "passed" {
                     assert(ids@.contains(*id));
                     return Prerequisites::Blocked;
                 }
@@ -339,12 +353,13 @@ pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, S
 /// Record one test's actual operations, preserving all other selected tests.
 pub fn record_executed_test(tests: &mut BTreeMap<String, String>, test: &String,
     operations: &[String], statuses: &BTreeMap<String, String>)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures tests@.dom() == old(tests)@.dom().insert(*test),
-        tests@[*test]@ == if forall|i: int| 0 <= i < operations.len()
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(old(tests)), btree_map_wf(statuses),
+    ensures btree_map_wf(final(tests)),
+        final(tests)@.dom() == old(tests)@.dom().insert(*test),
+        final(tests)@[*test]@ == if forall|i: int| 0 <= i < operations.len()
             ==> selected_test_passed(statuses@, #[trigger] operations@[i]) { "passed"@ } else { "failed"@ },
         forall|other: String| other != *test && old(tests)@.contains_key(other)
-            ==> #[trigger] tests@[other] == old(tests)@[other],
+            ==> #[trigger] final(tests)@[other] == old(tests)@[other],
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let status = if uncovered_test(operations, statuses).is_none() { "passed" } else { "failed" };
@@ -374,7 +389,7 @@ pub fn replacement_covered(status: Option<&String>, assigned_to_peer: bool) -> (
     }),
 {
     assigned_to_peer || match status {
-        Some(s) => <&str>::exec_eq(s.as_str(), "passed"),
+        Some(s) => s.as_str() == "passed",
         None => false,
     }
 }
@@ -391,7 +406,7 @@ fn same_replacement(a: &Option<String>, b: &Option<String>) -> (equal: bool)
     ensures equal == same_target(*a, *b),
 {
     match (a,b) {
-        (Some(x),Some(y)) => <&str>::exec_eq(x.as_str(),y.as_str()),
+        (Some(x),Some(y)) => x.as_str() == y.as_str(),
         (None,None) => true,
         _ => false,
     }
@@ -402,21 +417,22 @@ pub fn record_removal(
     removed: &mut BTreeMap<String, Option<String>>, sources: &mut BTreeMap<String, Vec<String>>,
     id: &String, replacement: &Option<String>, source: &str,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(old(removed)), btree_map_wf(old(sources)),
+    ensures btree_map_wf(final(removed)), btree_map_wf(final(sources)),
+
         accepted == (!old(removed)@.contains_key(*id) || same_target(old(removed)@[*id], *replacement)),
-        accepted ==> removed@.dom() == old(removed)@.dom().insert(*id),
-        accepted ==> same_target(removed@[*id], *replacement),
+        accepted ==> final(removed)@.dom() == old(removed)@.dom().insert(*id),
+        accepted ==> same_target(final(removed)@[*id], *replacement),
         accepted ==> forall|other: String| other != *id && old(removed)@.contains_key(other) ==>
-            #[trigger] removed@[other] == old(removed)@[other],
-        accepted ==> sources@.dom() == old(sources)@.dom().insert(*id),
-        accepted ==> sources@[*id]@.len() ==
+            #[trigger] final(removed)@[other] == old(removed)@[other],
+        accepted ==> final(sources)@.dom() == old(sources)@.dom().insert(*id),
+        accepted ==> final(sources)@[*id]@.len() ==
             (if old(sources)@.contains_key(*id) { old(sources)@[*id]@.len() } else { 0 }) + 1,
-        accepted ==> sources@[*id]@.last()@ == source@,
-        accepted && old(sources)@.contains_key(*id) ==> sources@[*id]@.drop_last() == old(sources)@[*id]@,
+        accepted ==> final(sources)@[*id]@.last()@ == source@,
+        accepted && old(sources)@.contains_key(*id) ==> final(sources)@[*id]@.drop_last() == old(sources)@[*id]@,
         accepted ==> forall|other: String| other != *id && old(sources)@.contains_key(other) ==>
-            #[trigger] sources@[other] == old(sources)@[other],
-        !accepted ==> removed@ == old(removed)@ && sources@ == old(sources)@,
+            #[trigger] final(sources)@[other] == old(sources)@[other],
+        !accepted ==> final(removed)@ == old(removed)@ && final(sources)@ == old(sources)@,
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     if let Some(previous) = removed.get(id) {
@@ -438,10 +454,11 @@ pub fn record_removal(
 pub(crate) fn admit_report_unit(
     seen: &mut BTreeSet<String>, unit: &String, declared: bool, valid_digest: bool,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures accepted == (declared && valid_digest && !old(seen)@.contains(*unit)),
-        accepted ==> seen@ == old(seen)@.insert(*unit),
-        !accepted ==> seen@ == old(seen)@,
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(old(seen)),
+    ensures btree_set_wf(final(seen)),
+        accepted == (declared && valid_digest && !old(seen)@.contains(*unit)),
+        accepted ==> final(seen)@ == old(seen)@.insert(*unit),
+        !accepted ==> final(seen)@ == old(seen)@,
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     if !declared || !valid_digest { return false; }
@@ -449,7 +466,7 @@ pub(crate) fn admit_report_unit(
 }
 
 pub(crate) fn required_units_present(required: &[String], seen: &BTreeSet<String>) -> (complete: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(seen),
     ensures complete == (forall|i: int| 0 <= i < required.len() ==> seen@.contains(#[trigger] required@[i])),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
@@ -515,7 +532,7 @@ pub fn receipt_reply(plan: &str, wanted_plan: &str, op: &str, wanted_op: &str,
         }
     },
 {
-    if !<&str>::exec_eq(plan, wanted_plan) || !<&str>::exec_eq(op, wanted_op) {
+    if plan != wanted_plan || op != wanted_op {
         return Err("E_RECEIPT_MISMATCH: routes response refers to another plan or operation".to_string());
     }
     match error {
@@ -676,7 +693,7 @@ pub fn has_execution_error<R, O>(executed: &[OperationRow<R, O>]) -> (found: boo
             forall|j: int| 0 <= j < i ==> #[trigger] executed@[j].status@ != "error"@,
         decreases executed.len() - i,
     {
-        if <&str>::exec_eq(executed[i].status.as_str(), "error") {
+        if executed[i].status.as_str() == "error" {
             return true;
         }
         i += 1;
@@ -689,26 +706,35 @@ pub open spec fn all_test_statuses_passed(results: Map<String, String>) -> bool 
 }
 
 pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(tests),
     ensures passed == all_test_statuses_passed(tests@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut statuses = tests.values();
+    let ghost original = statuses.remaining();
+    let ghost all_statuses = original.unref();
+    let ghost mut consumed: int = 0;
     loop
-        invariant 0 <= statuses@.0 <= statuses@.1.len(),
-            statuses@.1.to_set() == tests@.values(),
-            forall|j: int| 0 <= j < statuses@.0 ==> #[trigger] statuses@.1[j]@ == "passed"@,
-        decreases statuses@.1.len() - statuses@.0,
+        invariant
+            statuses.remaining() == original.skip(consumed), 0 <= consumed <= all_statuses.len(),
+            all_statuses.to_set() == tests@.values(),
+            forall|j: int| 0 <= j < consumed ==> #[trigger] all_statuses[j]@ == "passed"@,
+        decreases tests@.dom().len() - consumed,
     {
         let Some(status) = statuses.next() else {
             assert forall|value: String| #[trigger] tests@.values().contains(value) implies value@ == "passed"@ by {
-                assert(statuses@.1.contains(value));
-                let j = choose|j: int| 0 <= j < statuses@.1.len() && statuses@.1[j] == value;
-                assert(statuses@.1[j]@ == "passed"@);
+                assert(all_statuses.contains(value));
+                let j = choose|j: int| 0 <= j < all_statuses.len() && all_statuses[j] == value;
+                assert(all_statuses[j]@ == "passed"@);
             }
             return true;
         };
-        if !<&str>::exec_eq(status.as_str(), "passed") {
+        proof {
+            assert(*status == all_statuses[consumed]);
+            consumed = consumed + 1;
+            assert(statuses.remaining() =~= original.skip(consumed));
+        }
+        if status.as_str() != "passed" {
             assert(tests@.values().contains(*status));
             return false;
         }
@@ -719,7 +745,7 @@ pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: b
 pub fn unit_test_results_complete(
     owned: &BTreeSet<String>, tests: &BTreeMap<String, String>,
 ) -> (complete: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(tests), btree_set_wf(owned),
     ensures complete == (tests@.dom() == owned@
         && forall|id: String| owned@.contains(id) ==> selected_test_passed(tests@, id)),
 {
@@ -728,30 +754,39 @@ pub fn unit_test_results_complete(
         return false;
     }
     let mut ids = owned.iter();
+    let ghost original = ids.remaining();
+    let ghost all_ids = original.unref();
+    let ghost mut consumed: int = 0;
     loop
         invariant
+            ids.remaining() == original.skip(consumed),
             vstd::laws_cmp::obeys_cmp::<String>(),
             tests@.dom().len() == owned@.len(),
-            ids@.1.to_set() == owned@,
-            0 <= ids@.0 <= ids@.1.len(),
-            forall|j: int| 0 <= j < ids@.0 ==> selected_test_passed(tests@, #[trigger] ids@.1[j]),
-        decreases ids@.1.len() - ids@.0,
+            all_ids.to_set() == owned@,
+            0 <= consumed <= all_ids.len(),
+            forall|j: int| 0 <= j < consumed ==> selected_test_passed(tests@, #[trigger] all_ids[j]),
+        decreases owned@.len() - consumed,
     {
         let Some(id) = ids.next() else {
             assert forall|id: String| owned@.contains(id) implies selected_test_passed(tests@, id) by {
-                assert(ids@.1.contains(id));
-                let j = choose|j: int| 0 <= j < ids@.1.len() && ids@.1[j] == id;
-                assert(selected_test_passed(tests@, ids@.1[j]));
+                assert(all_ids.contains(id));
+                let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
+                assert(selected_test_passed(tests@, all_ids[j]));
             }
             proof { vstd::set_lib::lemma_subset_equality(owned@, tests@.dom()); }
             return true;
         };
+        proof {
+            assert(*id == all_ids[consumed]);
+            consumed = consumed + 1;
+            assert(ids.remaining() =~= original.skip(consumed));
+        }
         let passed = match tests.get(id) {
-            Some(status) => <&str>::exec_eq(status.as_str(), "passed"),
+            Some(status) => status.as_str() == "passed",
             None => false,
         };
         assert(passed == selected_test_passed(tests@, *id));
-        assert(ids@.1[ids@.0 - 1] == *id);
+        assert(all_ids[consumed - 1] == *id);
         if !passed {
             assert(owned@.contains(*id));
             return false;
@@ -763,7 +798,7 @@ pub fn unit_test_results_complete(
 pub fn report_coverage_cause(complete: bool, code: &str, detail_bytes: usize) -> (report: bool)
     ensures report == (complete && code@ == "E_VERUS_COVERAGE"@ && 0 < detail_bytes <= 1024),
 {
-    complete && <&str>::exec_eq(code, "E_VERUS_COVERAGE") && detail_bytes > 0 && detail_bytes <= 1024
+    complete && code == "E_VERUS_COVERAGE" && detail_bytes > 0 && detail_bytes <= 1024
 }
 
 /// process_terminal 是现役 process_completion_known 对真实退出码／signal
@@ -781,7 +816,7 @@ pub open spec fn operation_is_terminal(row: &OperationObservation) -> bool {
 pub fn terminal(row: &OperationObservation) -> (known: bool)
     ensures known == operation_is_terminal(row),
 {
-    <&str>::exec_eq(row.status, "blocked")
+    row.status == "blocked"
         || match row.process_terminal { Some(value) => value, None => false }
 }
 
@@ -812,7 +847,7 @@ pub fn all_terminal(rows: &Vec<OperationObservation>) -> (known: bool)
 pub fn can_release_compiler_files(status: &str, joined: bool, owned_output: bool) -> (release: bool)
     ensures release == (status@ == "passed"@ && joined && owned_output),
 {
-    <&str>::exec_eq(status, "passed") && joined && owned_output
+    status == "passed" && joined && owned_output
 }
 
 pub open spec fn original_matches(
@@ -836,7 +871,7 @@ pub fn validate_original(
     match expected {
         None => Ok(()),
         Some((wanted_digest, wanted_length)) => {
-            if <&str>::exec_eq(digest, wanted_digest) && length == wanted_length { Ok(()) }
+            if digest == wanted_digest && length == wanted_length { Ok(()) }
             else { Err("operation original differs from the actual process result") }
         },
     }

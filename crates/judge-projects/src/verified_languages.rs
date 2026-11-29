@@ -5,8 +5,6 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-use vstd::contrib::exec_spec::ExecSpecEq;
-
 verus! {
 
 /// Pair links are supplied by the registry's decoded project or script rows.
@@ -35,7 +33,7 @@ pub open spec fn claims<T: PairTable>(table: &T, n: nat, key: Seq<char>, forward
 fn equals_option(v: Option<&str>, expected: &str) -> (matches: bool)
     ensures matches == (text(v) == Some(expected@)),
 {
-    match v { Some(s) => <&str>::exec_eq(s, expected), None => false }
+    match v { Some(s) => s == expected, None => false }
 }
 
 fn unique_link<T: PairTable>(table: &T, key: &str, forward: bool) -> (unique: bool)
@@ -61,9 +59,9 @@ pub fn dedicated_pair<T: PairTable>(table: &T, prefix: &str, prod: &str, test: &
         claims(table,table.size(),test@,true)==1 && claims(table,table.size(),prod@,false)==1 &&
         (prefix@ != "project"@ || (text(prod_kind)==Some("production"@) && text(test_kind)==Some("test"@)))),
 {
-    equals_option(prod_link,test) && equals_option(test_link,prod) && !<&str>::exec_eq(prod,test)
+    equals_option(prod_link,test) && equals_option(test_link,prod) && prod != test
         && unique_link(table,test,true) && unique_link(table,prod,false)
-        && (!<&str>::exec_eq(prefix,"project") ||
+        && (prefix != "project" ||
             (equals_option(prod_kind,"production") && equals_option(test_kind,"test")))
 }
 
@@ -74,9 +72,9 @@ pub open spec fn language_pair(implementation: Seq<char>, testing: Seq<char>) ->
 pub fn dedicated_test_language(implementation: &str, testing: &str) -> (accepted: bool)
     ensures accepted == language_pair(implementation@, testing@),
 {
-    <&str>::exec_eq(implementation, testing)
-        || <&str>::exec_eq(implementation, "shell")
-            && <&str>::exec_eq(testing, "python")
+    implementation == testing
+        || implementation == "shell"
+            && testing == "python"
 }
 
 /// Registration has already decoded the document. The version and both original

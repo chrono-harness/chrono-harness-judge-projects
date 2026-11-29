@@ -1,5 +1,4 @@
 #![allow(unexpected_cfgs)]
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -23,23 +22,23 @@ pub fn entry(count: usize, first: Option<&str>, second: Option<&str>) -> (out: E
     },
 {
     let name = match first { Some(name) => name, None => return Entry::Usage };
-    if count == 2 && <&str>::exec_eq(name, "--protocol") {
+    if count == 2 && name == "--protocol" {
         if let Some(version) = second {
-            if <&str>::exec_eq(version, "chrono-judge/v1") { return Entry::Protocol; }
+            if version == "chrono-judge/v1" { return Entry::Protocol; }
         }
     }
     if count != 1 { return Entry::Usage; }
-    if <&str>::exec_eq(name, "--version") {
+    if name == "--version" {
         Entry::Version
-    } else if <&str>::exec_eq(name, "evaluate-projects-v1") {
+    } else if name == "evaluate-projects-v1" {
         Entry::Evaluate
-    } else if <&str>::exec_eq(name, "execute-plan-v1") {
+    } else if name == "execute-plan-v1" {
         Entry::Execute
-    } else if <&str>::exec_eq(name, "check-pairs-v1") {
+    } else if name == "check-pairs-v1" {
         Entry::Pairs
-    } else if <&str>::exec_eq(name, "read-results-v1") {
+    } else if name == "read-results-v1" {
         Entry::Results
-    } else if <&str>::exec_eq(name, "check-collection-v1") {
+    } else if name == "check-collection-v1" {
         Entry::Collection
     } else {
         Entry::Usage

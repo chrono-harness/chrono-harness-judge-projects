@@ -9,8 +9,8 @@ verus! {
 pub fn publish_frame<E, F: FnOnce() -> Option<E>>(first_error: &mut Option<E>, write: F)
     requires old(first_error).is_none() ==> write.requires(()),
     ensures
-        old(first_error).is_some() ==> *first_error == *old(first_error),
-        old(first_error).is_none() ==> write.ensures((), *first_error),
+        old(first_error).is_some() ==> *final(first_error) == *old(first_error),
+        old(first_error).is_none() ==> write.ensures((), *final(first_error)),
 {
     if first_error.is_none() {
         *first_error = write();

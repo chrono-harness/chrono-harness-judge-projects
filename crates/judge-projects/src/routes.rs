@@ -1,10 +1,15 @@
 //! The executor consumes a checked plan and retains the original business-process receipt.
 #![allow(unexpected_cfgs)]
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_set_wf;
 
 verus! {
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq))]
@@ -24,7 +29,7 @@ pub struct Resource;
 impl Conflict for Resource {
     open spec fn related(&self, a: &String, b: &String) -> bool { a@ == b@ }
     fn conflicts(&self, a: &String, b: &String) -> (same: bool) {
-        <&str>::exec_eq(a.as_str(), b.as_str())
+        a.as_str() == b.as_str()
     }
 }
 pub open spec fn any_pair<M: Conflict>(a: Seq<String>, b: Seq<String>, cmp: &M) -> bool {
@@ -60,26 +65,36 @@ fn pairs<M: Conflict>(a: &[String], b: &[String], cmp: &M) -> (found: bool)
 pub(crate) fn reserve_report<M: Conflict>(
     known: &mut std::collections::BTreeSet<String>, candidate: &String, cmp: &M,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures accepted == (!old(known)@.contains(*candidate) && forall|p:String| old(known)@.contains(p)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_wf(old(known)),
+    ensures btree_set_wf(final(known)),
+        accepted == (!old(known)@.contains(*candidate) && forall|p:String| old(known)@.contains(p)
         ==> !#[trigger] cmp.related(&p,candidate)),
-        known@ == if accepted { old(known)@.insert(*candidate) } else { old(known)@ },
+        final(known)@ == if accepted { old(known)@.insert(*candidate) } else { old(known)@ },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut entries = known.iter();
+    let ghost original = entries.remaining();
+    let ghost paths = original.unref();
+    let ghost mut consumed: int = 0;
     loop
-        invariant vstd::laws_cmp::obeys_cmp::<String>(), entries@.1.to_set() == old(known)@, known@ == old(known)@,
-            0 <= entries@.0 <= entries@.1.len(),
-            forall|j:int| 0 <= j < entries@.0 ==> !#[trigger] cmp.related(&entries@.1[j],candidate),
-        decreases entries@.1.len() - entries@.0,
+        invariant
+            entries.remaining() == original.skip(consumed), vstd::laws_cmp::obeys_cmp::<String>(), paths.to_set() == old(known)@, known@ == old(known)@,
+            0 <= consumed <= paths.len(),
+            forall|j:int| 0 <= j < consumed ==> !#[trigger] cmp.related(&paths[j],candidate),
+        decreases old(known)@.len() - consumed,
     {
         let Some(path) = entries.next() else {
             assert forall|p:String| old(known)@.contains(p) implies !#[trigger] cmp.related(&p,candidate) by {
-                assert(entries@.1.contains(p));
-                let j = choose|j:int| 0 <= j < entries@.1.len() && entries@.1[j] == p;
+                assert(paths.contains(p));
+                let j = choose|j:int| 0 <= j < paths.len() && paths[j] == p;
             }
             return known.insert(candidate.clone());
         };
+        proof {
+            assert(*path == paths[consumed]);
+            consumed = consumed + 1;
+            assert(entries.remaining() =~= original.skip(consumed));
+        }
         if cmp.conflicts(path,candidate) {
             assert(old(known)@.contains(*path));
             return false;

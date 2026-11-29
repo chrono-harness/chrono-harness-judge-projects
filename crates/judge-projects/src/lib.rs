@@ -5,6 +5,9 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_map_wf;
+
 verus! {
 pub open spec fn field_text(v: Option<&str>) -> Option<Seq<char>> {
     match v { Some(s) => Some(s@), None => None }
@@ -15,14 +18,14 @@ pub(crate) fn has_text(value: Option<&str>, expected: &str) -> (same: bool)
 {
     match value {
         None => false,
-        Some(s) => <&str as vstd::contrib::exec_spec::ExecSpecEq>::exec_eq(s,expected),
+        Some(s) => s == expected,
     }
 }
 
 pub(crate) fn selected_assertion_plan<'a, P>(
     selected: &'a std::collections::BTreeMap<String, P>, test: &String,
 ) -> (plan: Option<&'a P>)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(selected),
     ensures plan == if selected@.contains_key(*test) { Some(&selected@[*test]) } else { None },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
