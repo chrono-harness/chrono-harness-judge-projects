@@ -1068,6 +1068,10 @@
           {
             "path": "crates/judge-projects-tests/tests/verified_state.rs",
             "operation": "verify.project-state-tests"
+          },
+          {
+            "path": "crates/judge-projects-tests/tests/verified_languages.rs",
+            "operation": "verify.project-languages-tests"
           }
         ]
       }
@@ -1236,6 +1240,14 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/judge-projects/src/verified_state.rs",
+            "operation": "verify.project-state"
+          },
+          {
+            "path": "crates/judge-projects-tests/tests/verified_state.rs",
+            "operation": "verify.project-state-tests"
+          },
           {
             "path": "crates/judge-projects/src/verified_languages.rs",
             "operation": "verify.project-languages"

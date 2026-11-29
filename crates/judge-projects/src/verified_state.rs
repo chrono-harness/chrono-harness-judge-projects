@@ -59,6 +59,9 @@ pub mod registration;
 #[cfg(verus_keep_ghost)]
 #[path = "runtime_session.rs"]
 pub mod runtime_session;
+#[cfg(verus_keep_ghost)]
+#[path = "verified_languages.rs"]
+pub mod verified_languages;
 
 verus! {
 
