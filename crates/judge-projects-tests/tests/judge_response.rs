@@ -11,7 +11,6 @@ use super::state;
 use chrono_judge_projects::wire;
 #[cfg(verus_keep_ghost)]
 use state::path_components as wire;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -62,18 +61,17 @@ fn judge_response_preserves_findings_and_execution_severity() {
         assert(n == 1);
         assert(findings@[1].code@ =~= "é"@);
     }
-    expect_judge_response(<&str>::exec_eq(findings[0].code.as_str(), "W_COLLECT"));
-    expect_judge_response(<&str>::exec_eq(findings[1].code.as_str(), "é"));
-    expect_judge_response(<&str>::exec_eq(findings[1].message.as_str(), "é:a:b"));
-    expect_judge_response(<&str>::exec_eq(findings[1].level.as_str(), "error"));
+    expect_judge_response(findings[0].code.as_str() == "W_COLLECT");
+    expect_judge_response(findings[1].code.as_str() == "é");
+    expect_judge_response(findings[1].message.as_str() == "é:a:b");
+    expect_judge_response(findings[1].level.as_str() == "error");
     expect_judge_response(findings[1].delta_refs.len() == 1 && findings[1].causes.len() == 0);
-    expect_judge_response(<&str>::exec_eq(findings[1].delta_refs[0].as_str(), "/request"));
+    expect_judge_response(findings[1].delta_refs[0].as_str() == "/request");
 
     execution_status(&mut status, true);
     record_judge_result(execution_outcome(false), &mut status, &mut findings);
     expect_judge_response(matches!(status, Status::Error) && findings.len() == 3);
-    expect_judge_response(<&str>::exec_eq(findings[2].message.as_str(),
-        "E_EXECUTION: selected operations/tests failed or blocked"));
+    expect_judge_response(findings[2].message.as_str() == "E_EXECUTION: selected operations/tests failed or blocked");
 }
 
 #[cfg(not(verus_keep_ghost))]

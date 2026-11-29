@@ -8,10 +8,24 @@ use vstd::prelude::*;
 use super::verified_languages;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_languages;
-use vstd::contrib::exec_spec::ExecSpecEq;
 use vstd::string::StrSliceExecFns;
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_set_inv;
+
 verus! {
+/// String ordering compares contents, including when two allocations hold the same text.
+pub proof fn string_order_compares_text()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+}
+
 /// A decoded registry table exposes only the columns named by the caller.
 pub trait RegistryColumns {
     spec fn height(&self) -> nat;
@@ -37,7 +51,7 @@ fn row_matches<T: RegistryColumns>(table: &T, row: usize, key: &[&str]) -> (yes:
         decreases key.len() - col,
     {
         match table.get(row,col) {
-            Some(s) if <&str as vstd::contrib::exec_spec::ExecSpecEq>::exec_eq(s,key[col]) => (),
+            Some(s) if s == key[col] => (),
             _ => return false,
         }
         col += 1;
@@ -124,7 +138,7 @@ pub(crate) fn split_first_colon(owner: &str) -> (parts: Option<(&str, &str)>)
     let mut chars = owner.chars();
     let mut index = 0usize;
     while index < len
-        invariant chars@ == (index as int, owner@), index <= len, len == owner@.len(),
+        invariant chars.remaining() == owner@.skip(index as int), index <= len, len == owner@.len(),
             forall|i: int| 0 <= i < index ==> #[trigger] owner@[i] != ':',
         decreases owner@.len() - index,
     {
@@ -252,9 +266,9 @@ pub fn registered_assertion_language<T: RegistryColumns>(
         assert(kind@ == owner@.subrange(0, kind@.len() as int));
         assert(id@ == owner@.subrange(kind@.len() as int + 1, owner@.len() as int));
     }
-    let table = if <&str>::exec_eq(kind, "project") {
+    let table = if kind == "project" {
         projects
-    } else if <&str>::exec_eq(kind, "script") {
+    } else if kind == "script" {
         scripts
     } else {
         return Err(AssertionLanguageError::UnsupportedOwner);
@@ -273,13 +287,14 @@ pub fn registered_assertion_language<T: RegistryColumns>(
 }
 
 pub fn selects_owner(owners: &std::collections::BTreeSet<String>, prefix: &str, id: &str) -> (selected: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures exists|key:String| key@ == prefix@ + ":"@ + id@ && selected == #[trigger] owners@.contains(key),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(owners),
+    ensures selected == owners.deep_view().contains(prefix@ + ":"@ + id@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     let key = owner_key(prefix,id);
     let present = owners.contains(&key);
-    assert(key@ == prefix@ + ":"@ + id@ && present == owners@.contains(key));
+    assert(key@ == prefix@ + ":"@ + id@);
     present
 }
 

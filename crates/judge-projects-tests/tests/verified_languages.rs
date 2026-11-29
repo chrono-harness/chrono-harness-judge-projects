@@ -7,7 +7,6 @@ use languages as verified_languages;
 mod pair_checks;
 #[cfg(verus_keep_ghost)]
 use pair_checks::RegistryColumns;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -70,7 +69,7 @@ fn assertion_production_keeps_the_first_declaration() {
         Ok(pair) => pair,
         Err(_) => panic!(),
     };
-    expect_assertion(i == 0 && <&str>::exec_eq(language, "shell"));
+    expect_assertion(i == 0 && language == "shell");
     expect_assertion(matches!(unlinked, Err(AssertionProductionError::MissingProduction)));
     expect_assertion(matches!(absent, Err(AssertionProductionError::MissingProduction)));
     expect_assertion(matches!(missing, Err(AssertionProductionError::MissingLanguage)));
@@ -139,12 +138,12 @@ fn assertion_owner_uses_the_declared_table_and_first_language() {
             assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
         };
     }
-    expect_assertion(match accepted { Ok(language) => <&str>::exec_eq(language.as_str(), "python"), _ => false });
+    expect_assertion(match accepted { Ok(language) => language.as_str() == "python", _ => false });
     expect_assertion(match mismatch {
-        Err(AssertionLanguageError::Mismatch(language)) => <&str>::exec_eq(language.as_str(), "python"),
+        Err(AssertionLanguageError::Mismatch(language)) => language.as_str() == "python",
         _ => false,
     });
-    expect_assertion(match project { Ok(language) => <&str>::exec_eq(language.as_str(), "rust"), _ => false });
+    expect_assertion(match project { Ok(language) => language.as_str() == "rust", _ => false });
     expect_assertion(matches!(undeclared, Err(AssertionLanguageError::MissingLanguage)));
     expect_assertion(matches!(absent, Err(AssertionLanguageError::MissingLanguage)));
     expect_assertion(matches!(unsupported, Err(AssertionLanguageError::UnsupportedOwner)));
