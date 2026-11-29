@@ -1892,37 +1892,24 @@ pub fn evaluate_original(
 #[cfg(not(verus_keep_ghost))]
 pub fn judge(req: &Request) -> Response {
     let mut response = req.response(Status::Pass);
-    let mut observations = registration::Observations::default();
-    let result = git_reader::Reader::open(req).and_then(|mut reader| {
-        let evaluation = evaluate(req, &mut response, &mut reader, &mut observations);
-        let facts = if reader.bound {
-            observations.finish(&mut reader).map(Some)
-        } else {
-            Ok(None)
-        };
-        let closed = reader.close();
-        if let Some(facts) = facts? {
-            response.outputs.insert("git_facts".into(), facts);
-        }
-        evaluation.and(closed)
-    });
-    match result {
-        Ok(()) => {}
-        Err(message) => {
-            wire::append_finding(
-                &mut response.status,
-                &mut response.findings,
-                Status::Fail,
-                Finding {
-                    code: message.split(':').next().unwrap_or("E_PROJECTS").into(),
-                    level: "error".into(),
-                    message,
-                    delta_refs: vec!["/request".into()],
-                    causes: vec![],
-                },
-            );
-        }
+    let (facts, result) = verified_state::with_judge_reader(
+        git_reader::Reader::open(req),
+        |mut reader| {
+            let mut observations = registration::Observations::default();
+            let result = evaluate(req, &mut response, &mut reader, &mut observations);
+            let bound = reader.bound;
+            (reader, observations, bound, result)
+        },
+        |mut reader, observations| {
+            let facts = observations.finish(&mut reader);
+            (reader, facts)
+        },
+        git_reader::Reader::close,
+    );
+    if let Some(facts) = facts {
+        response.outputs.insert("git_facts".into(), facts);
     }
+    wire::record_judge_result(result, &mut response.status, &mut response.findings);
     response
 }
 /// Check only helper operations explicitly assigned assertion responsibility for a selected test.
@@ -2125,9 +2112,7 @@ fn evaluate(
     if let Some(wire::Scope::Unit { unit }) = &req.scope {
         results.scope = Some(format!("unit:{unit}"));
     }
-    if results.has_errors() {
-        response.status = Status::Error;
-    }
+    wire::execution_status(&mut response.status, results.has_errors());
     let requests = r.retirements.as_ref().map_err(Clone::clone)?;
     let deferred = r.downstream;
     for removed in &impact.retired_tests {
@@ -2175,9 +2160,7 @@ fn evaluate(
     snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
     r.evidence(&req.candidate.root, req, json!({"mode":"live"}))
         .map_err(|e| format!("E_EVIDENCE_UNRESOLVED: post-execution {e}"))?;
-    if !results.passed() {
-        return Err("E_EXECUTION: selected operations/tests failed or blocked".into());
-    }
+    wire::execution_outcome(results.passed())?;
     response.outputs.insert("execution_boundary".into(),json!({"input_completeness_proven":false,"retirement_certification":"unresolved: workflow-owned"}));
     Ok(())
 }

@@ -16,6 +16,8 @@
 
 产品位于 [`crates/judge-projects`](../crates/judge-projects)。原生测试位于 [`crates/judge-projects-tests`](../crates/judge-projects-tests)。在仓库根目录运行 `mise exec -- ./check.sh`。本地和 GitHub 使用同一份 Git DELTA、项目操作和证明根登记。GitHub 单元产出两组产品／测试证明及实际项目行为回执，再由汇总作业读取单元原件。
 
+项目判官的响应决策由 `verify.project-state` 和 `verify.project-state-tests` 核验。`projects.owner-check` 执行同源响应预期和模拟 reader 的顺序测试。证明接受实际 Git reader 和项目执行器返回的结果，按已观察的阶段保留事实和首错。进程收尾使用 reader 的原有接口，Serde 负责读取和写出协议字段，固定 Verus vstd 提供字符串与 Vec 的契约。
+
 ## 开发机检查原件
 
 本地检查使用 runner 登记的原件供单元报告、汇总和排错读取。保留期限由本仓 `.chrono-harness/retention.json` 决定，初始窗口为 24 小时。首次启用时运行 `mise run harness-setup` 初始化缺失的策略，并将该文件提交到本仓。以后由宿主管理，切换模板选项时仍可供其他生产者使用。需要长期使用的报告和原件应在窗口内复制到持久存储。维护回收已经到期且引用已释放的原件。启用前生成的未登记文件由原生产者负责。

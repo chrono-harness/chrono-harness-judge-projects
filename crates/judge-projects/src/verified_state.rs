@@ -65,6 +65,87 @@ pub mod verified_languages;
 
 verus! {
 
+/// Finish a Git reader even when evaluation or observation fails.
+pub(crate) fn with_judge_reader<R, C, F, E, O, X>(
+    opened: Result<R, String>, evaluate: E, observe: O, close: X,
+) -> (out: (Option<F>, Result<(), String>))
+    where E: FnOnce(R) -> (R, C, bool, Result<(), String>),
+          O: FnOnce(R, C) -> (R, Result<F, String>),
+          X: FnOnce(R) -> Result<(), String>,
+    requires
+        forall|reader: R| opened == Ok::<R, String>(reader) ==> #[trigger] evaluate.requires((reader,)),
+        forall|reader: R, state: R, context: C, bound: bool, result: Result<(), String>|
+            opened == Ok::<R, String>(reader)
+                && #[trigger] evaluate.ensures((reader,), (state, context, bound, result))
+            ==> if bound { observe.requires((state, context)) } else { close.requires((state,)) },
+        forall|state: R, context: C, next: R, observation: Result<F, String>|
+            #[trigger] observe.ensures((state, context), (next, observation)) ==> close.requires((next,)),
+    ensures match opened {
+        Err(error) => out == (None::<F>, Err::<(), String>(error)),
+        Ok(reader) => exists|state: R, context: C, bound: bool, result: Result<(), String>|
+            #[trigger] evaluate.ensures((reader,), (state, context, bound, result))
+                && exists|next: R, facts: Result<Option<F>, String>, closed: Result<(), String>|
+                    judge_reader_facts(observe, state, context, bound, next, facts)
+                    && #[trigger] close.ensures((next,), closed)
+                    && out == #[trigger] judge_reader_result(facts, result, closed),
+    },
+{
+    let reader = match opened {
+        Err(error) => return (None, Err(error)),
+        Ok(reader) => reader,
+    };
+    let (state, context, bound, result) = evaluate(reader);
+    assert(evaluate.ensures((reader,), (state, context, bound, result)));
+    let (next, facts) = if bound {
+        let (next, observation) = observe(state, context);
+        assert(observe.ensures((state, context), (next, observation)));
+        let facts = match observation {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => Err(error),
+        };
+        assert(judge_reader_facts(observe, state, context, bound, next, facts));
+        (next, facts)
+    } else {
+        (state, Ok(None))
+    };
+    assert(judge_reader_facts(observe, state, context, bound, next, facts));
+    let closed = close(next);
+    assert(close.ensures((next,), closed));
+    let out = match facts {
+        Err(error) => (None, Err(error)),
+        Ok(saved) => (saved, if result.is_err() { result } else { closed }),
+    };
+    assert(out == judge_reader_result(facts, result, closed));
+    assert(exists|end: R, observed: Result<Option<F>, String>, cleanup: Result<(), String>|
+        judge_reader_facts(observe, state, context, bound, end, observed)
+        && #[trigger] close.ensures((end,), cleanup)
+        && out == #[trigger] judge_reader_result(observed, result, cleanup));
+    out
+}
+
+pub open spec fn judge_reader_facts<R, C, F, O>(
+    observe: O, state: R, context: C, bound: bool, next: R, facts: Result<Option<F>, String>,
+) -> bool
+    where O: FnOnce(R, C) -> (R, Result<F, String>),
+{
+    if bound {
+        match facts {
+            Ok(Some(value)) => observe.ensures((state, context), (next, Ok(value))),
+            Err(error) => observe.ensures((state, context), (next, Err(error))),
+            Ok(None) => false,
+        }
+    } else { next == state && facts == Ok::<Option<F>, String>(None) }
+}
+
+pub open spec fn judge_reader_result<F>(
+    facts: Result<Option<F>, String>, evaluation: Result<(), String>, closed: Result<(), String>,
+) -> (Option<F>, Result<(), String>) {
+    match facts {
+        Err(error) => (None, Err(error)),
+        Ok(saved) => (saved, if evaluation.is_err() { evaluation } else { closed }),
+    }
+}
+
 /// Collection requires exactly one passed result with a receipt for the named plan operation.
 pub fn operation_receipt<'a,R,O>(rows: &'a [OperationRow<R,O>], operation: &str, route_null: Option<bool>)
     -> (receipt: Option<&'a R>)
