@@ -31,6 +31,9 @@ mod release_observation;
 #[path = "impact_summary.rs"]
 mod impact_summary;
 
+#[cfg(verus_keep_ghost)]
+mod judge_response;
+
 verus! {
 #[cfg(verus_keep_ghost)]
 fn assertion_helpers_use_only_the_selected_test_plan(test: &String, other: &String)

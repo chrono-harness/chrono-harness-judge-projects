@@ -108,14 +108,14 @@ pub fn owner_key(prefix: &str, id: &str) -> (key: String)
     key
 }
 
-pub open spec fn first_owner_separator(owner: Seq<char>, i: int) -> bool {
+pub open spec fn first_separator(owner: Seq<char>, i: int) -> bool {
     0 <= i < owner.len() && owner[i] == ':'
         && (forall|j: int| 0 <= j < i ==> #[trigger] owner[j] != ':')
 }
 
-fn split_owner(owner: &str) -> (parts: Option<(&str, &str)>)
+pub(crate) fn split_first_colon(owner: &str) -> (parts: Option<(&str, &str)>)
     ensures match parts {
-        Some((kind, id)) => first_owner_separator(owner@, kind@.len() as int)
+        Some((kind, id)) => first_separator(owner@, kind@.len() as int)
             && kind@ + seq![':'] + id@ == owner@,
         None => forall|i: int| 0 <= i < owner@.len() ==> #[trigger] owner@[i] != ':',
     },
@@ -229,7 +229,7 @@ pub fn registered_assertion_language<T: RegistryColumns>(
     ensures
         (result matches Err(AssertionLanguageError::MissingSeparator)) ==
             (forall|i: int| 0 <= i < owner@.len() ==> #[trigger] owner@[i] != ':'),
-        forall|i: int| #[trigger] first_owner_separator(owner@, i) ==> {
+        forall|i: int| #[trigger] first_separator(owner@, i) ==> {
                     let kind = owner@.subrange(0, i);
                     let id = owner@.subrange(i + 1, owner@.len() as int);
                     if kind == "project"@ { assertion_language_from(projects, id, implementation@, result) }
@@ -237,11 +237,11 @@ pub fn registered_assertion_language<T: RegistryColumns>(
                     else { result matches Err(AssertionLanguageError::UnsupportedOwner) }
                 },
 {
-    let Some((kind, id)) = split_owner(owner) else {
+    let Some((kind, id)) = split_first_colon(owner) else {
         return Err(AssertionLanguageError::MissingSeparator);
     };
     proof {
-        assert forall|i: int| #[trigger] first_owner_separator(owner@, i) implies i == kind@.len() by {
+        assert forall|i: int| #[trigger] first_separator(owner@, i) implies i == kind@.len() by {
             let split = kind@.len() as int;
             if i < split {
                 assert(owner@[i] != ':');

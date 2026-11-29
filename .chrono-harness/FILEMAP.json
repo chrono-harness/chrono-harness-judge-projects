@@ -666,6 +666,27 @@
       }
     },
     {
+      "path": "crates/judge-projects-tests/tests/judge_response.rs",
+      "owner": "judge-projects-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-projects-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-projects-tests/tests/verified_state.rs",
+            "operation": "verify.project-state-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/judge-projects-tests/tests/languages.rs",
       "owner": "judge-projects-tests",
       "surface": "test",
