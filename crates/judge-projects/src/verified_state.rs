@@ -1,7 +1,6 @@
 //! 执行原件的终态、完整身份和保留决策；实际 IO 由 state 所有者执行。
 #![allow(unexpected_cfgs)]
 use std::collections::{BTreeMap, BTreeSet};
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -59,8 +58,138 @@ pub mod registration;
 #[cfg(verus_keep_ghost)]
 #[path = "runtime_session.rs"]
 pub mod runtime_session;
+#[cfg(verus_keep_ghost)]
+#[path = "verified_languages.rs"]
+pub mod verified_languages;
+
+#[cfg(verus_keep_ghost)]
+pub use self::pair_checks::string_order_compares_text;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
+
+/// Finish a Git reader even when evaluation or observation fails.
+pub(crate) fn with_judge_reader<R, C, F, E, O, X>(
+    opened: Result<R, String>, evaluate: E, observe: O, close: X,
+) -> (out: (Option<F>, Result<(), String>))
+    where E: FnOnce(R) -> (R, C, bool, Result<(), String>),
+          O: FnOnce(R, C) -> (R, Result<F, String>),
+          X: FnOnce(R) -> Result<(), String>,
+    requires
+        forall|reader: R| opened == Ok::<R, String>(reader) ==> #[trigger] evaluate.requires((reader,)),
+        forall|reader: R, state: R, context: C, bound: bool, result: Result<(), String>|
+            opened == Ok::<R, String>(reader)
+                && #[trigger] evaluate.ensures((reader,), (state, context, bound, result))
+            ==> if bound { observe.requires((state, context)) } else { close.requires((state,)) },
+        forall|state: R, context: C, next: R, observation: Result<F, String>|
+            #[trigger] observe.ensures((state, context), (next, observation)) ==> close.requires((next,)),
+    ensures match opened {
+        Err(error) => out == (None::<F>, Err::<(), String>(error)),
+        Ok(reader) => exists|state: R, context: C, bound: bool, result: Result<(), String>|
+            #[trigger] evaluate.ensures((reader,), (state, context, bound, result))
+                && exists|next: R, facts: Result<Option<F>, String>, closed: Result<(), String>|
+                    judge_reader_facts(observe, state, context, bound, next, facts)
+                    && #[trigger] close.ensures((next,), closed)
+                    && out == #[trigger] judge_reader_result(facts, result, closed),
+    },
+{
+    let reader = match opened {
+        Err(error) => return (None, Err(error)),
+        Ok(reader) => reader,
+    };
+    let (state, context, bound, result) = evaluate(reader);
+    assert(evaluate.ensures((reader,), (state, context, bound, result)));
+    let (next, facts) = if bound {
+        let (next, observation) = observe(state, context);
+        assert(observe.ensures((state, context), (next, observation)));
+        let facts = match observation {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => Err(error),
+        };
+        assert(judge_reader_facts(observe, state, context, bound, next, facts));
+        (next, facts)
+    } else {
+        (state, Ok(None))
+    };
+    assert(judge_reader_facts(observe, state, context, bound, next, facts));
+    let closed = close(next);
+    assert(close.ensures((next,), closed));
+    let out = match facts {
+        Err(error) => (None, Err(error)),
+        Ok(saved) => (saved, if result.is_err() { result } else { closed }),
+    };
+    assert(out == judge_reader_result(facts, result, closed));
+    assert(exists|end: R, observed: Result<Option<F>, String>, cleanup: Result<(), String>|
+        judge_reader_facts(observe, state, context, bound, end, observed)
+        && #[trigger] close.ensures((end,), cleanup)
+        && out == #[trigger] judge_reader_result(observed, result, cleanup));
+    out
+}
+
+pub open spec fn judge_reader_facts<R, C, F, O>(
+    observe: O, state: R, context: C, bound: bool, next: R, facts: Result<Option<F>, String>,
+) -> bool
+    where O: FnOnce(R, C) -> (R, Result<F, String>),
+{
+    if bound {
+        match facts {
+            Ok(Some(value)) => observe.ensures((state, context), (next, Ok(value))),
+            Err(error) => observe.ensures((state, context), (next, Err(error))),
+            Ok(None) => false,
+        }
+    } else { next == state && facts == Ok::<Option<F>, String>(None) }
+}
+
+pub open spec fn judge_reader_result<F>(
+    facts: Result<Option<F>, String>, evaluation: Result<(), String>, closed: Result<(), String>,
+) -> (Option<F>, Result<(), String>) {
+    match facts {
+        Err(error) => (None, Err(error)),
+        Ok(saved) => (saved, if evaluation.is_err() { evaluation } else { closed }),
+    }
+}
+
+/// Collection requires exactly one passed result with a receipt for the named plan operation.
+pub fn operation_receipt<'a,R,O>(rows: &'a [OperationRow<R,O>], operation: &str, route_null: Option<bool>)
+    -> (receipt: Option<&'a R>)
+    ensures match receipt {
+        Some(r) => route_null == Some(true) && exists|i: int| 0 <= i < rows.len()
+            && #[trigger] rows@[i].operation@ == operation@ && rows@[i].status@ == "passed"@
+            && rows@[i].error.is_none() && rows@[i].receipt == Some(*r)
+            && (forall|j: int| 0 <= j < rows.len() && j != i ==> #[trigger] rows@[j].operation@ != operation@),
+        None => !(route_null == Some(true) && exists|i: int| 0 <= i < rows.len()
+            && #[trigger] rows@[i].operation@ == operation@ && rows@[i].status@ == "passed"@
+            && rows@[i].error.is_none() && rows@[i].receipt.is_some()
+            && (forall|j: int| 0 <= j < rows.len() && j != i ==> #[trigger] rows@[j].operation@ != operation@)),
+    },
+{
+    if !matches!(route_null, Some(true)) { return None; }
+    let mut i = 0;
+    let mut found: Option<usize> = None;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            found matches Some(n) ==> n < i && rows@[n as int].operation@ == operation@,
+            forall|j: int| 0 <= j < i && #[trigger] rows@[j].operation@ == operation@ ==> found == Some(j as usize),
+        decreases rows.len() - i,
+    {
+        if rows[i].operation.as_str() == operation {
+            if let Some(n) = found {
+                assert(n < i && rows@[n as int].operation@ == operation@ && rows@[i as int].operation@ == operation@);
+                return None;
+            }
+            found = Some(i);
+        }
+        i += 1;
+    }
+    let Some(n) = found else { return None; };
+    let row = &rows[n];
+    if row.status.as_str() != "passed" || row.error.is_some() { return None; }
+    row.receipt.as_ref()
+}
 
 /// A diagnostic sink may reject the message after the query already failed.
 pub fn query_exit<F>(result: Result<(), String>, emit: F) -> (code: u8)
@@ -118,32 +247,34 @@ pub fn admit_dispatch_order(order: &[usize], count: usize) -> (result: Result<()
     Ok(())
 }
 
-pub open spec fn selected_test_passed(results: Map<String, String>, test: String) -> bool {
-    results.contains_key(test) && results[test]@ == "passed"@
+pub open spec fn selected_test_passed(results: Map<Seq<char>, Seq<char>>, test: String) -> bool {
+    results.contains_key(test@) && results[test@] == "passed"@
 }
 
 /// Return the actual missing or unsuccessful test so the owning operation can name it.
 pub fn uncovered_test<'a>(
     selected: &'a [String], results: &BTreeMap<String, String>,
 ) -> (missing: Option<&'a String>)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(results),
     ensures match missing {
         Some(test) => exists|i: int| 0 <= i < selected.len() && #[trigger] selected@[i] == *test
-            && !selected_test_passed(results@, *test)
-            && forall|j: int| 0 <= j < i ==> selected_test_passed(results@, #[trigger] selected@[j]),
-        None => forall|i: int| 0 <= i < selected.len() ==> selected_test_passed(results@, #[trigger] selected@[i]),
+            && !selected_test_passed(results.deep_view(), *test)
+            && forall|j: int| 0 <= j < i ==> selected_test_passed(results.deep_view(), #[trigger] selected@[j]),
+        None => forall|i: int| 0 <= i < selected.len() ==> selected_test_passed(results.deep_view(), #[trigger] selected@[i]),
     },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     let mut i = 0;
     while i < selected.len()
         invariant vstd::laws_cmp::obeys_cmp::<String>(), i <= selected.len(),
-            forall|j: int| 0 <= j < i ==> selected_test_passed(results@, #[trigger] selected@[j]),
+            btree_map_inv(results), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            forall|j: int| 0 <= j < i ==> selected_test_passed(results.deep_view(), #[trigger] selected@[j]),
         decreases selected.len() - i,
     {
         let test = &selected[i];
         let passed = match results.get(test) {
-            Some(status) => <&str>::exec_eq(status.as_str(), "passed"),
+            Some(status) => status.as_str() == "passed",
             None => false,
         };
         if !passed {
@@ -153,6 +284,95 @@ pub fn uncovered_test<'a>(
         i += 1;
     }
     None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Prerequisites { Passed, Waiting, Blocked }
+
+/// Missing predecessors can still complete. Any known unsuccessful predecessor
+/// blocks the operation, including when an earlier predecessor is missing.
+pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, String>)
+    -> (out: Prerequisites)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(ids), btree_map_inv(statuses),
+    ensures
+        (out == Prerequisites::Blocked) == (exists|id: String| #[trigger] ids@.contains(id)
+            && statuses.deep_view().contains_key(id@) && !selected_test_passed(statuses.deep_view(), id)),
+        (out == Prerequisites::Passed) == (forall|id: String| #[trigger] ids@.contains(id)
+            ==> selected_test_passed(statuses.deep_view(), id)),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    let mut iter = ids.iter();
+    let ghost original = iter.remaining();
+    let ghost all_ids = original.unref();
+    let ghost mut consumed: int = 0;
+    let mut missing = false;
+    loop
+        invariant
+            iter.remaining() == original.skip(consumed),
+            all_ids == original.unref(), all_ids.len() == original.len(), vstd::laws_cmp::obeys_cmp::<String>(),
+            btree_map_inv(statuses), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            all_ids.to_set() == ids@, 0 <= consumed <= all_ids.len(),
+            missing == (exists|j: int| 0 <= j < consumed && !statuses.deep_view().contains_key(#[trigger] all_ids[j]@)),
+            forall|j: int| 0 <= j < consumed && statuses.deep_view().contains_key(#[trigger] all_ids[j]@)
+                ==> selected_test_passed(statuses.deep_view(), all_ids[j]),
+            original.len() == ids@.len(),
+        decreases ids@.len() - consumed,
+    {
+        let Some(id) = iter.next() else {
+            assert forall|id: String| #[trigger] ids@.contains(id)
+                implies (!statuses.deep_view().contains_key(id@) || selected_test_passed(statuses.deep_view(), id)) by {
+                assert(all_ids.contains(id));
+                let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
+                assert(all_ids[j] == id);
+            }
+            assert(missing == (exists|id: String| #[trigger] ids@.contains(id) && !statuses.deep_view().contains_key(id@))) by {
+                if missing {
+                    let j = choose|j: int| 0 <= j < consumed && !statuses.deep_view().contains_key(#[trigger] all_ids[j]@);
+                    assert(ids@.contains(all_ids[j]));
+                } else {
+                    assert forall|id: String| #[trigger] ids@.contains(id) implies statuses.deep_view().contains_key(id@) by {
+                        assert(all_ids.contains(id));
+                        let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
+                        assert(statuses.deep_view().contains_key(all_ids[j]@));
+                    }
+                }
+            }
+            return if missing { Prerequisites::Waiting } else { Prerequisites::Passed };
+        };
+        proof {
+            assert(*id == all_ids[consumed]);
+            consumed = consumed + 1;
+            assert(iter.remaining() =~= original.skip(consumed));
+        }
+        assert(all_ids[consumed - 1] == *id);
+        match statuses.get(id) {
+            None => { missing = true; },
+            Some(s) => {
+                if s.as_str() != "passed" {
+                    assert(ids@.contains(*id));
+                    return Prerequisites::Blocked;
+                }
+            },
+        }
+    }
+}
+
+/// Record one test's actual operations, preserving all other selected tests.
+pub fn record_executed_test(tests: &mut BTreeMap<String, String>, test: &String,
+    operations: &[String], statuses: &BTreeMap<String, String>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(tests)), btree_map_inv(statuses),
+    ensures btree_map_inv(final(tests)),
+        final(tests).deep_view().dom() == old(tests).deep_view().dom().insert(test@),
+        final(tests).deep_view()[test@] == if forall|i: int| 0 <= i < operations.len()
+            ==> selected_test_passed(statuses.deep_view(), #[trigger] operations@[i]) { "passed"@ } else { "failed"@ },
+        forall|other: Seq<char>| other != test@ && old(tests).deep_view().contains_key(other)
+            ==> #[trigger] final(tests).deep_view()[other] == old(tests).deep_view()[other],
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    let status = if uncovered_test(operations, statuses).is_none() { "passed" } else { "failed" };
+    tests.insert(test.clone(), status.to_string());
 }
 
 /// A collected original can preserve an explicit retirement without a replacement.
@@ -178,7 +398,7 @@ pub fn replacement_covered(status: Option<&String>, assigned_to_peer: bool) -> (
     }),
 {
     assigned_to_peer || match status {
-        Some(s) => <&str>::exec_eq(s.as_str(), "passed"),
+        Some(s) => s.as_str() == "passed",
         None => false,
     }
 }
@@ -195,7 +415,7 @@ fn same_replacement(a: &Option<String>, b: &Option<String>) -> (equal: bool)
     ensures equal == same_target(*a, *b),
 {
     match (a,b) {
-        (Some(x),Some(y)) => <&str>::exec_eq(x.as_str(),y.as_str()),
+        (Some(x),Some(y)) => x.as_str() == y.as_str(),
         (None,None) => true,
         _ => false,
     }
@@ -206,23 +426,25 @@ pub fn record_removal(
     removed: &mut BTreeMap<String, Option<String>>, sources: &mut BTreeMap<String, Vec<String>>,
     id: &String, replacement: &Option<String>, source: &str,
 ) -> (accepted: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures
-        accepted == (!old(removed)@.contains_key(*id) || same_target(old(removed)@[*id], *replacement)),
-        accepted ==> removed@.dom() == old(removed)@.dom().insert(*id),
-        accepted ==> same_target(removed@[*id], *replacement),
-        accepted ==> forall|other: String| other != *id && old(removed)@.contains_key(other) ==>
-            #[trigger] removed@[other] == old(removed)@[other],
-        accepted ==> sources@.dom() == old(sources)@.dom().insert(*id),
-        accepted ==> sources@[*id]@.len() ==
-            (if old(sources)@.contains_key(*id) { old(sources)@[*id]@.len() } else { 0 }) + 1,
-        accepted ==> sources@[*id]@.last()@ == source@,
-        accepted && old(sources)@.contains_key(*id) ==> sources@[*id]@.drop_last() == old(sources)@[*id]@,
-        accepted ==> forall|other: String| other != *id && old(sources)@.contains_key(other) ==>
-            #[trigger] sources@[other] == old(sources)@[other],
-        !accepted ==> removed@ == old(removed)@ && sources@ == old(sources)@,
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(removed)), btree_map_inv(old(sources)),
+    ensures btree_map_inv(final(removed)), btree_map_inv(final(sources)),
+
+        accepted == (!old(removed).deep_view().contains_key(id@) || old(removed).deep_view()[id@] == replacement.deep_view()),
+        accepted ==> final(removed).deep_view().dom() == old(removed).deep_view().dom().insert(id@),
+        accepted ==> final(removed).deep_view()[id@] == replacement.deep_view(),
+        accepted ==> forall|other: Seq<char>| other != id@ && old(removed).deep_view().contains_key(other) ==>
+            #[trigger] final(removed).deep_view()[other] == old(removed).deep_view()[other],
+        accepted ==> final(sources).deep_view().dom() == old(sources).deep_view().dom().insert(id@),
+        accepted ==> final(sources).deep_view()[id@].len() ==
+            (if old(sources).deep_view().contains_key(id@) { old(sources).deep_view()[id@].len() } else { 0 }) + 1,
+        accepted ==> final(sources).deep_view()[id@].last() == source@,
+        accepted && old(sources).deep_view().contains_key(id@) ==> final(sources).deep_view()[id@].drop_last() == old(sources).deep_view()[id@],
+        accepted ==> forall|other: Seq<char>| other != id@ && old(sources).deep_view().contains_key(other) ==>
+            #[trigger] final(sources).deep_view()[other] == old(sources).deep_view()[other],
+        !accepted ==> final(removed).deep_view() == old(removed).deep_view() && final(sources).deep_view() == old(sources).deep_view(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
     if let Some(previous) = removed.get(id) {
         if !same_replacement(previous,replacement) { return false; }
     } else {
@@ -234,8 +456,69 @@ pub fn record_removal(
     }
     let mut names = sources.remove(id).unwrap_or(Vec::new());
     names.push(source.to_string());
+    assert(names.deep_view() =~= names@.map_values(|v: String| v@));
     sources.insert(id.clone(), names);
     true
+}
+
+/// Reserve a declared identity before asking the original store to resolve its path.
+pub(crate) fn admit_report_unit(
+    seen: &mut BTreeSet<String>, unit: &String, declared: bool, valid_digest: bool,
+) -> (accepted: bool)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(old(seen)),
+    ensures btree_set_inv(final(seen)),
+        accepted == (declared && valid_digest && !old(seen).deep_view().contains(unit@)),
+        accepted ==> final(seen).deep_view() == old(seen).deep_view().insert(unit@),
+        !accepted ==> final(seen).deep_view() == old(seen).deep_view(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    if !declared || !valid_digest { return false; }
+    seen.insert(unit.clone())
+}
+
+pub(crate) fn required_units_present(required: &[String], seen: &BTreeSet<String>) -> (complete: bool)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(seen),
+    ensures complete == (forall|i: int| 0 <= i < required.len() ==> seen.deep_view().contains(#[trigger] required@[i]@)),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    let mut i = 0;
+    while i < required.len()
+        invariant vstd::laws_cmp::obeys_cmp::<String>(), i <= required.len(),
+            btree_set_inv(seen), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            forall|j: int| 0 <= j < i ==> seen.deep_view().contains(#[trigger] required@[j]@),
+        decreases required.len() - i,
+    {
+        let unit = &required[i];
+        if !seen.contains(unit) {
+            assert(!seen.deep_view().contains(required@[i as int]@));
+            return false;
+        }
+        assert(seen.deep_view().contains(required@[i as int]@));
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn collection_limit(bytes: Option<u64>) -> (limit: Option<u64>)
+    ensures limit == match bytes { Some(n) if 0 < n <= 64 * 1024 * 1024 => Some(n), _ => None },
+{
+    match bytes { Some(n) if 0 < n && n <= 64 * 1024 * 1024 => Some(n), _ => None }
+}
+
+/// Raw metadata and the runner's measured metadata-plus-streams projection use the same bound.
+pub(crate) fn within_collection_bound(bytes: u64, bound: u64) -> (accepted: bool)
+    ensures accepted == (bytes <= bound),
+{
+    bytes <= bound
+}
+
+/// Report values reach this wrapper through their decoded structural equality.
+pub(crate) fn consistent_observation(previous_matches: Option<bool>) -> (ok: bool)
+    ensures ok == (previous_matches != Some(false)),
+{
+    match previous_matches { Some(matches) => matches, None => true }
 }
 
 /// Receipt and original payloads are carried through the wire without inspecting them here.
@@ -249,6 +532,172 @@ pub struct OperationRow<R, O> {
     pub original: Option<O>,
 }
 
+/// Routes decodes the JSON field as null, a string, or another value. Identity
+/// takes precedence over the contents of a reply for another operation.
+pub fn receipt_reply(plan: &str, wanted_plan: &str, op: &str, wanted_op: &str,
+    error: Result<Option<String>, ()>) -> (out: Result<(), String>)
+    ensures if plan@ != wanted_plan@ || op@ != wanted_op@ {
+        out matches Err(s) && s@ == "E_RECEIPT_MISMATCH: routes response refers to another plan or operation"@
+    } else {
+        match error {
+            Ok(None) => out.is_ok(),
+            Ok(Some(s)) => out == Err::<(), String>(s),
+            Err(()) => out matches Err(s) && s@ == "E_RECEIPT_MISMATCH: invalid receipt comparison"@,
+        }
+    },
+{
+    if plan != wanted_plan || op != wanted_op {
+        return Err("E_RECEIPT_MISMATCH: routes response refers to another plan or operation".to_string());
+    }
+    match error {
+        Ok(None) => Ok(()), Ok(Some(s)) => Err(s),
+        Err(()) => Err("E_RECEIPT_MISMATCH: invalid receipt comparison".to_string()),
+    }
+}
+
+/// Only the OS/Rust UTF-8 and Unicode classification observations come from
+/// outside the predicate. The code and byte bound use the existing contract.
+pub fn coverage_detail<V, C>(code: &str, bytes: usize, visible: V, control: C) -> (usable: bool)
+    where V: FnOnce() -> bool, C: FnOnce() -> bool,
+    requires visible.requires(()), control.requires(()),
+    ensures if code@ != "E_VERUS_COVERAGE"@ || bytes == 0 || bytes > 1024 { !usable }
+        else if usable { visible.ensures((),true) && control.ensures((),false) }
+        else { visible.ensures((),false) || (visible.ensures((),true) && control.ensures((),true)) },
+{
+    report_coverage_cause(true, code, bytes) && visible() && !control()
+}
+
+pub open spec fn line_start(bytes: Seq<u8>, i: int) -> bool {
+    i == 0 || (0 < i <= bytes.len() && bytes[i-1] == 10)
+}
+
+pub open spec fn whole_line(bytes: Seq<u8>, i: int, j: int) -> bool {
+    0 <= i <= j <= bytes.len() && line_start(bytes, i)
+        && (j == bytes.len() || bytes[j] == 10)
+        && forall|k: int| i <= k < j ==> bytes[k] != 10
+}
+
+/// Return the first whole qualifying line from a complete byte stream.
+/// The adapter interprets each bounded slice once; no line index is allocated.
+pub fn first_coverage_line<T, F>(bytes: &[u8], complete: bool, inspect: F) -> (out: Option<T>)
+    where F: Fn(usize, usize) -> Option<T>,
+    requires forall|i: usize, j: usize| whole_line(bytes@, i as int, j as int)
+        ==> #[trigger] inspect.requires((i,j)),
+    ensures
+        !complete ==> out.is_none(),
+        complete ==> match out {
+            Some(v) => exists|i: usize, j: usize| whole_line(bytes@, i as int, j as int)
+                && #[trigger] inspect.ensures((i,j), Some(v))
+                && forall|a: usize,b: usize| a < i && whole_line(bytes@,a as int,b as int)
+                    ==> #[trigger] inspect.ensures((a,b), None),
+            None => forall|a: usize,b: usize| whole_line(bytes@,a as int,b as int)
+                ==> #[trigger] inspect.ensures((a,b), None),
+        },
+{
+    if !complete { return None; }
+    let mut start = 0usize;
+    let mut end = 0usize;
+    loop
+        invariant complete, start <= end <= bytes.len(), line_start(bytes@,start as int),
+            forall|k: int| start <= k < end ==> bytes@[k] != 10,
+            forall|a: usize, b: usize| a < start && whole_line(bytes@,a as int,b as int)
+                ==> #[trigger] inspect.ensures((a,b), None),
+            forall|i: usize,j: usize| whole_line(bytes@,i as int,j as int)
+                ==> #[trigger] inspect.requires((i,j)),
+        decreases bytes.len() - end,
+    {
+        if end == bytes.len() || bytes[end] == 10 {
+            assert(whole_line(bytes@,start as int,end as int));
+            let observation = inspect(start,end);
+            if let Some(value) = observation {
+                assert(inspect.ensures((start,end),Some(value)));
+                assert(exists|i: usize,j: usize| whole_line(bytes@,i as int,j as int)
+                    && #[trigger] inspect.ensures((i,j),Some(value))
+                    && forall|a: usize,b: usize| a < i && whole_line(bytes@,a as int,b as int)
+                        ==> #[trigger] inspect.ensures((a,b),None));
+                return Some(value);
+            }
+            assert forall|a: usize,b: usize| a <= end && whole_line(bytes@,a as int,b as int)
+                implies #[trigger] inspect.ensures((a,b), None) by {
+                if a > start { assert(bytes@[a as int - 1] != 10); }
+                if a == start {
+                    if b < end { assert(bytes@[b as int] != 10); }
+                    if b > end { assert(bytes@[end as int] != 10); }
+                }
+            }
+            if end == bytes.len() { return None; }
+            start = end + 1;
+        }
+        end += 1;
+    }
+}
+
+pub fn preferred_diagnostic<T,F>(stderr: Option<T>, stdout: F) -> (line: Option<T>)
+    where F: FnOnce() -> Option<T>,
+    requires stdout.requires(()),
+    ensures match stderr { Some(s) => line == Some(s), None => stdout.ensures((),line) },
+{
+    match stderr { Some(s) => Some(s), None => stdout() }
+}
+
+/// The original receipt is carried through every comparison and exit branch.
+pub fn operation_result<R, O, I, M>(
+    id: String, observed: Result<R,String>, inspect: I, exit_message: M,
+) -> (row: OperationRow<R, O>)
+    where I: FnOnce(&R) -> (Result<(),String>, Option<String>, i32), M: FnOnce(&R,i32) -> String,
+    requires forall|r: &R| inspect.requires((r,)),
+        forall|r: &R,code: i32| exit_message.requires((r,code)),
+    ensures row.operation == id, row.original.is_none(),
+        match observed {
+            Err(e) => row.receipt.is_none() && row.status@ == "error"@ && row.error == Some(e),
+            Ok(r) => row.receipt == Some(r) && exists|o: (Result<(),String>,Option<String>,i32)|
+                #[trigger] inspect.ensures((&r,), o) && match (o.0,o.1) {
+                    (Err(e),_) | (Ok(()),Some(e)) => row.status@ == "error"@ && row.error == Some(e),
+                    (Ok(()),None) => if o.2 == 0 { row.status@ == "passed"@ && row.error.is_none() }
+                        else { row.status@ == "failed"@ && (row.error matches Some(e)
+                               && exit_message.ensures((&r,o.2), e)) },
+                },
+        },
+{
+    let (receipt,error,status) = match observed {
+        Err(e) => (None,Some(e),"error"),
+        Ok(r) => {
+            let (comparison,failure,code) = inspect(&r);
+            let (error,status) = match (comparison,failure) {
+                (Err(e),_) | (Ok(()),Some(e)) => (Some(e),"error"),
+                (Ok(()),None) if code != 0 => (Some(exit_message(&r,code)),"failed"),
+                (Ok(()),None) => (None,"passed"),
+            };
+            (Some(r),error,status)
+        },
+    };
+    OperationRow { operation: id, status: status.to_string(), receipt, error, original: None }
+}
+
+/// Formatting an OS error is an adapter operation. The first error and the
+/// publication error are passed in that order, with the original receipt intact.
+pub fn published_operation<R,O,F>(row: OperationRow<R,O>, original: Result<O,String>, describe: F)
+    -> (out: OperationRow<R,O>)
+    where F: FnOnce(Option<String>,String) -> String,
+    requires forall|old: Option<String>, e: String| describe.requires((old,e)),
+    ensures out.operation == row.operation, out.receipt == row.receipt,
+        match original {
+            Ok(file) => out.original == Some(file) && out.status == row.status && out.error == row.error,
+            Err(e) => out.original == row.original && out.status@ == "error"@ && (out.error matches Some(reason)
+                && describe.ensures((row.error,e),reason)),
+        },
+{
+    let mut out = row;
+    match original {
+        Ok(file) => out.original = Some(file),
+        Err(e) => {
+            out.error = Some(describe(out.error,e));
+            out.status = "error".to_string();
+        },
+    }
+    out
+}
+
 pub fn has_execution_error<R, O>(executed: &[OperationRow<R, O>]) -> (found: bool)
     ensures found == exists|i: int| 0 <= i < executed.len() && #[trigger] executed@[i].status@ == "error"@,
 {
@@ -258,7 +707,7 @@ pub fn has_execution_error<R, O>(executed: &[OperationRow<R, O>]) -> (found: boo
             forall|j: int| 0 <= j < i ==> #[trigger] executed@[j].status@ != "error"@,
         decreases executed.len() - i,
     {
-        if <&str>::exec_eq(executed[i].status.as_str(), "error") {
+        if executed[i].status.as_str() == "error" {
             return true;
         }
         i += 1;
@@ -271,26 +720,37 @@ pub open spec fn all_test_statuses_passed(results: Map<String, String>) -> bool 
 }
 
 pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(tests),
     ensures passed == all_test_statuses_passed(tests@),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut statuses = tests.values();
+    let ghost original = statuses.remaining();
+    let ghost all_statuses = original.unref();
+    let ghost mut consumed: int = 0;
     loop
-        invariant 0 <= statuses@.0 <= statuses@.1.len(),
-            statuses@.1.to_set() == tests@.values(),
-            forall|j: int| 0 <= j < statuses@.0 ==> #[trigger] statuses@.1[j]@ == "passed"@,
-        decreases statuses@.1.len() - statuses@.0,
+        invariant
+            statuses.remaining() == original.skip(consumed),
+            all_statuses == original.unref(), all_statuses.len() == original.len(), 0 <= consumed <= all_statuses.len(),
+            all_statuses.to_set() == tests@.values(),
+            forall|j: int| 0 <= j < consumed ==> #[trigger] all_statuses[j]@ == "passed"@,
+            original.len() == tests@.dom().len(),
+        decreases tests@.dom().len() - consumed,
     {
         let Some(status) = statuses.next() else {
             assert forall|value: String| #[trigger] tests@.values().contains(value) implies value@ == "passed"@ by {
-                assert(statuses@.1.contains(value));
-                let j = choose|j: int| 0 <= j < statuses@.1.len() && statuses@.1[j] == value;
-                assert(statuses@.1[j]@ == "passed"@);
+                assert(all_statuses.contains(value));
+                let j = choose|j: int| 0 <= j < all_statuses.len() && all_statuses[j] == value;
+                assert(all_statuses[j]@ == "passed"@);
             }
             return true;
         };
-        if !<&str>::exec_eq(status.as_str(), "passed") {
+        proof {
+            assert(*status == all_statuses[consumed]);
+            consumed = consumed + 1;
+            assert(statuses.remaining() =~= original.skip(consumed));
+        }
+        if status.as_str() != "passed" {
             assert(tests@.values().contains(*status));
             return false;
         }
@@ -301,39 +761,69 @@ pub(crate) fn test_statuses_pass(tests: &BTreeMap<String, String>) -> (passed: b
 pub fn unit_test_results_complete(
     owned: &BTreeSet<String>, tests: &BTreeMap<String, String>,
 ) -> (complete: bool)
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
-    ensures complete == (tests@.dom() == owned@
-        && forall|id: String| owned@.contains(id) ==> selected_test_passed(tests@, id)),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(tests), btree_set_inv(owned),
+    ensures complete == (tests.deep_view().dom() == owned.deep_view()
+        && forall|id: String| owned@.contains(id) ==> selected_test_passed(tests.deep_view(), id)),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    broadcast use vstd::set::Set::lemma_map_contains;
+    proof {
+        let text = |key: String| key.deep_view();
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(*tests);
+        assert(owned@.injective_on(text));
+        assert(tests@.dom().injective_on(text));
+        vstd::set_lib::lemma_map_size(owned@, owned.deep_view(), text);
+        vstd::set_lib::lemma_map_size(tests@.dom(), tests.deep_view().dom(), text);
+    }
     if owned.len() != tests.len() {
         return false;
     }
     let mut ids = owned.iter();
+    let ghost original = ids.remaining();
+    let ghost all_ids = original.unref();
+    let ghost mut consumed: int = 0;
     loop
         invariant
+            ids.remaining() == original.skip(consumed),
+            all_ids == original.unref(), all_ids.len() == original.len(),
             vstd::laws_cmp::obeys_cmp::<String>(),
             tests@.dom().len() == owned@.len(),
-            ids@.1.to_set() == owned@,
-            0 <= ids@.0 <= ids@.1.len(),
-            forall|j: int| 0 <= j < ids@.0 ==> selected_test_passed(tests@, #[trigger] ids@.1[j]),
-        decreases ids@.1.len() - ids@.0,
+            btree_map_inv(tests), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            tests.deep_view().dom().len() == owned.deep_view().len(),
+            all_ids.to_set() == owned@,
+            0 <= consumed <= all_ids.len(),
+            forall|j: int| 0 <= j < consumed ==> selected_test_passed(tests.deep_view(), #[trigger] all_ids[j]),
+            original.len() == owned@.len(),
+        decreases owned@.len() - consumed,
     {
         let Some(id) = ids.next() else {
-            assert forall|id: String| owned@.contains(id) implies selected_test_passed(tests@, id) by {
-                assert(ids@.1.contains(id));
-                let j = choose|j: int| 0 <= j < ids@.1.len() && ids@.1[j] == id;
-                assert(selected_test_passed(tests@, ids@.1[j]));
+            assert forall|id: String| owned@.contains(id) implies selected_test_passed(tests.deep_view(), id) by {
+                assert(all_ids.contains(id));
+                let j = choose|j: int| 0 <= j < all_ids.len() && all_ids[j] == id;
+                assert(selected_test_passed(tests.deep_view(), all_ids[j]));
             }
-            proof { vstd::set_lib::lemma_subset_equality(owned@, tests@.dom()); }
+            proof {
+                assert forall|text: Seq<char>| owned.deep_view().contains(text) implies
+                    tests.deep_view().dom().contains(text) by {
+                    let key = choose|key: String| owned@.contains(key) && #[trigger] key.deep_view() == text;
+                    assert(selected_test_passed(tests.deep_view(), key));
+                }
+                vstd::set_lib::lemma_subset_equality(owned.deep_view(), tests.deep_view().dom());
+            }
             return true;
         };
+        proof {
+            assert(*id == all_ids[consumed]);
+            consumed = consumed + 1;
+            assert(ids.remaining() =~= original.skip(consumed));
+        }
         let passed = match tests.get(id) {
-            Some(status) => <&str>::exec_eq(status.as_str(), "passed"),
+            Some(status) => status.as_str() == "passed",
             None => false,
         };
-        assert(passed == selected_test_passed(tests@, *id));
-        assert(ids@.1[ids@.0 - 1] == *id);
+        assert(passed == selected_test_passed(tests.deep_view(), *id));
+        assert(all_ids[consumed - 1] == *id);
         if !passed {
             assert(owned@.contains(*id));
             return false;
@@ -345,7 +835,7 @@ pub fn unit_test_results_complete(
 pub fn report_coverage_cause(complete: bool, code: &str, detail_bytes: usize) -> (report: bool)
     ensures report == (complete && code@ == "E_VERUS_COVERAGE"@ && 0 < detail_bytes <= 1024),
 {
-    complete && <&str>::exec_eq(code, "E_VERUS_COVERAGE") && detail_bytes > 0 && detail_bytes <= 1024
+    complete && code == "E_VERUS_COVERAGE" && detail_bytes > 0 && detail_bytes <= 1024
 }
 
 /// process_terminal 是现役 process_completion_known 对真实退出码／signal
@@ -363,7 +853,7 @@ pub open spec fn operation_is_terminal(row: &OperationObservation) -> bool {
 pub fn terminal(row: &OperationObservation) -> (known: bool)
     ensures known == operation_is_terminal(row),
 {
-    <&str>::exec_eq(row.status, "blocked")
+    row.status == "blocked"
         || match row.process_terminal { Some(value) => value, None => false }
 }
 
@@ -394,7 +884,7 @@ pub fn all_terminal(rows: &Vec<OperationObservation>) -> (known: bool)
 pub fn can_release_compiler_files(status: &str, joined: bool, owned_output: bool) -> (release: bool)
     ensures release == (status@ == "passed"@ && joined && owned_output),
 {
-    <&str>::exec_eq(status, "passed") && joined && owned_output
+    status == "passed" && joined && owned_output
 }
 
 pub open spec fn original_matches(
@@ -418,7 +908,7 @@ pub fn validate_original(
     match expected {
         None => Ok(()),
         Some((wanted_digest, wanted_length)) => {
-            if <&str>::exec_eq(digest, wanted_digest) && length == wanted_length { Ok(()) }
+            if digest == wanted_digest && length == wanted_length { Ok(()) }
             else { Err("operation original differs from the actual process result") }
         },
     }

@@ -29,6 +29,10 @@ name = "evidence_query"
 path = "tests/evidence_query.rs"
 
 [[test]]
+name = "judge_response"
+path = "tests/judge_response.rs"
+
+[[test]]
 name = "plan_trace"
 path = "tests/plan_trace.rs"
 

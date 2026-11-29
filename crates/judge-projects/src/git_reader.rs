@@ -1,6 +1,5 @@
 //! Observe both endpoints and both working-tree checks through the same installed Git reader.
 #![allow(unexpected_cfgs)]
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -19,7 +18,7 @@ pub fn open_bound_reader<T, F>(observed: Result<String, String>, required: &str,
     },
 {
     let digest = match observed { Ok(digest) => digest, Err(error) => return Err(error) };
-    if <&str>::exec_eq(digest.as_str(), required) {
+    if digest.as_str() == required {
         open()
     } else {
         Err("E_TOOL_BINDING: runner executable changed".to_string())

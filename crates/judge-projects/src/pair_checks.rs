@@ -4,7 +4,300 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::verified_languages;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_languages;
+use vstd::string::StrSliceExecFns;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_set_inv;
+
 verus! {
+/// String ordering compares contents, including when two allocations hold the same text.
+pub proof fn string_order_compares_text()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+}
+
+/// A decoded registry table exposes only the columns named by the caller.
+pub trait RegistryColumns {
+    spec fn height(&self) -> nat;
+    spec fn cell(&self, row: int, column: int) -> Option<Seq<char>>;
+    fn len(&self) -> (n: usize) ensures n == self.height();
+    fn get(&self, row: usize, column: usize) -> (value: Option<&str>)
+        requires row < self.height(),
+        ensures self.cell(row as int, column as int) == match value {Some(s) => Some(s@), None => None};
+}
+
+pub open spec fn matches_columns<T: RegistryColumns>(table: &T, row: int, key: Seq<&str>) -> bool {
+    forall|col: int| 0 <= col < key.len() ==> #[trigger] table.cell(row, col) == Some(key[col]@)
+}
+
+fn row_matches<T: RegistryColumns>(table: &T, row: usize, key: &[&str]) -> (yes: bool)
+    requires row < table.height(),
+    ensures yes == matches_columns(table, row as int, key@),
+{
+    let mut col = 0;
+    while col < key.len()
+        invariant col <= key.len(), row < table.height(),
+            forall|i: int| 0 <= i < col ==> #[trigger] table.cell(row as int,i) == Some(key@[i]@),
+        decreases key.len() - col,
+    {
+        match table.get(row,col) {
+            Some(s) if s == key[col] => (),
+            _ => return false,
+        }
+        col += 1;
+    }
+    true
+}
+
+/// Return the first matching row, requiring uniqueness for exclusive claims.
+pub fn lookup_row<T: RegistryColumns>(table: &T, key: &[&str], exclusive: bool) -> (found: Option<usize>)
+    ensures
+        found matches Some(i) ==> i < table.height() && matches_columns(table,i as int,key@)
+            && (forall|j: int| 0 <= j < i ==> !#[trigger] matches_columns(table,j,key@))
+            && (exclusive ==> forall|j: int| i < j < table.height() ==> !#[trigger] matches_columns(table,j,key@)),
+        found.is_none() ==> (!(exists|j: int| 0 <= j < table.height() && #[trigger] matches_columns(table,j,key@))
+            || (exclusive && exists|a: int,b: int| 0 <= a < b < table.height() &&
+                #[trigger] matches_columns(table,a,key@) && #[trigger] matches_columns(table,b,key@))),
+{
+    let size = table.len();
+    let mut first: Option<usize> = None;
+    let mut i = 0;
+    while i < size
+        invariant i <= size, size == table.height(),
+            first.is_some() ==> exclusive,
+            first matches Some(n) ==> n < i && matches_columns(table,n as int,key@),
+            forall|j: int| 0 <= j < i && #[trigger] matches_columns(table,j,key@) ==> first == Some(j as usize),
+        decreases size - i,
+    {
+        if row_matches(table,i,key) {
+            if !exclusive { return Some(i); }
+            if let Some(n) = first {
+                assert(exists|a: int,b: int| 0 <= a < b < table.height() &&
+                    #[trigger] matches_columns(table,a,key@) && #[trigger] matches_columns(table,b,key@)) by {
+                    assert(matches_columns(table,n as int,key@) && matches_columns(table,i as int,key@));
+                }
+                return None;
+            }
+            first = Some(i);
+        }
+        i += 1;
+    }
+    first
+}
+
+/// FILEMAP output declarations use literal UTF-8 byte prefixes.
+pub fn path_prefix(path: &[u8], prefix: &[u8]) -> (yes: bool)
+    ensures yes == (prefix.len() <= path.len() &&
+        forall|i: int| 0 <= i < prefix.len() ==> #[trigger] path@[i] == #[trigger] prefix@[i]),
+{
+    if path.len() < prefix.len() { return false; }
+    let mut i = 0;
+    while i < prefix.len()
+        invariant i <= prefix.len() <= path.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] path@[j] == #[trigger] prefix@[j],
+        decreases prefix.len() - i,
+    {
+        if path[i] != prefix[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn owner_key(prefix: &str, id: &str) -> (key: String)
+    ensures key@ == prefix@ + ":"@ + id@,
+{
+    let mut key = prefix.to_string();
+    vstd::string::StringExecFns::append(&mut key, ":");
+    vstd::string::StringExecFns::append(&mut key, id);
+    key
+}
+
+pub open spec fn first_separator(owner: Seq<char>, i: int) -> bool {
+    0 <= i < owner.len() && owner[i] == ':'
+        && (forall|j: int| 0 <= j < i ==> #[trigger] owner[j] != ':')
+}
+
+pub(crate) fn split_first_colon(owner: &str) -> (parts: Option<(&str, &str)>)
+    ensures match parts {
+        Some((kind, id)) => first_separator(owner@, kind@.len() as int)
+            && kind@ + seq![':'] + id@ == owner@,
+        None => forall|i: int| 0 <= i < owner@.len() ==> #[trigger] owner@[i] != ':',
+    },
+{
+    let len = owner.unicode_len();
+    let mut chars = owner.chars();
+    let mut index = 0usize;
+    while index < len
+        invariant chars.remaining() == owner@.skip(index as int), index <= len, len == owner@.len(),
+            forall|i: int| 0 <= i < index ==> #[trigger] owner@[i] != ':',
+        decreases owner@.len() - index,
+    {
+        let Some(ch) = chars.next() else { return None; };
+        if ch == ':' {
+            let kind = owner.substring_char(0, index);
+            let id = owner.substring_char(index + 1, len);
+            assert(kind@ + seq![':'] + id@ =~= owner@);
+            return Some((kind, id));
+        }
+        index += 1;
+    }
+    None
+}
+
+pub enum AssertionLanguageError {
+    MissingSeparator,
+    UnsupportedOwner,
+    MissingLanguage,
+    Mismatch(String),
+}
+
+pub open spec fn first_registry_id<T: RegistryColumns>(table: &T, i: int, id: Seq<char>) -> bool {
+    0 <= i < table.height() && table.cell(i, 0) == Some(id)
+        && (forall|j: int| 0 <= j < i ==> #[trigger] table.cell(j, 0) != Some(id))
+}
+
+fn first_registry_row<T: RegistryColumns>(table: &T, id: &str) -> (index: Option<usize>)
+    ensures match index {
+        Some(i) => first_registry_id(table, i as int, id@),
+        None => forall|j: int| 0 <= j < table.height() ==> #[trigger] table.cell(j, 0) != Some(id@),
+    },
+{
+    let key = [id];
+    let index = lookup_row(table, &key, false);
+    proof {
+        if let Some(i) = index {
+            assert(table.cell(i as int, 0) == Some(id@));
+            assert forall|j: int| 0 <= j < i implies #[trigger] table.cell(j, 0) != Some(id@) by {
+                assert(!matches_columns(table, j, key@));
+            }
+        } else {
+            assert forall|j: int| 0 <= j < table.height() implies #[trigger] table.cell(j, 0) != Some(id@) by {
+                assert(!matches_columns(table, j, key@));
+            }
+        }
+    }
+    index
+}
+
+pub enum AssertionProductionError {
+    MissingProduction,
+    MissingLanguage,
+}
+
+/// Resolve `tests_for` within its own table before considering selected tests.
+pub fn assertion_production<'a, T: RegistryColumns>(table: &'a T, target: Option<&str>)
+    -> (result: Result<(usize, &'a str), AssertionProductionError>)
+    ensures match result {
+        Ok((i, language)) => target.is_some()
+            && first_registry_id(table, i as int, target.unwrap()@)
+            && table.cell(i as int, 1) == Some(language@),
+        Err(AssertionProductionError::MissingProduction) => target.is_none()
+            || (forall|i: int| 0 <= i < table.height() ==>
+                #[trigger] table.cell(i, 0) != Some(target.unwrap()@)),
+        Err(AssertionProductionError::MissingLanguage) => target.is_some()
+            && exists|i: int| first_registry_id(table, i, target.unwrap()@)
+                && #[trigger] table.cell(i, 1).is_none(),
+    },
+{
+    let Some(id) = target else { return Err(AssertionProductionError::MissingProduction); };
+    let Some(i) = first_registry_row(table, id) else {
+        return Err(AssertionProductionError::MissingProduction);
+    };
+    match table.get(i, 1) {
+        Some(language) => Ok((i, language)),
+        None => Err(AssertionProductionError::MissingLanguage),
+    }
+}
+
+pub open spec fn assertion_language_from<T: RegistryColumns>(
+    table: &T, id: Seq<char>, implementation: Seq<char>, result: Result<String, AssertionLanguageError>,
+) -> bool {
+    match result {
+        Ok(language) => verified_languages::language_pair(implementation, language@)
+            && exists|i: int| first_registry_id(table, i, id) && #[trigger] table.cell(i, 1) == Some(language@),
+        Err(AssertionLanguageError::Mismatch(language)) =>
+            !verified_languages::language_pair(implementation, language@)
+            && exists|i: int| first_registry_id(table, i, id) && #[trigger] table.cell(i, 1) == Some(language@),
+        Err(AssertionLanguageError::MissingLanguage) =>
+            (forall|i: int| 0 <= i < table.height() ==> #[trigger] table.cell(i, 0) != Some(id))
+            || exists|i: int| first_registry_id(table, i, id) && #[trigger] table.cell(i, 1).is_none(),
+        _ => false,
+    }
+}
+
+/// Choose the owner's declared table and its first row, then check that row's language.
+/// Both tables supply the ID and language columns, in that order.
+pub fn registered_assertion_language<T: RegistryColumns>(
+    projects: &T, scripts: &T, owner: &str, implementation: &str,
+) -> (result: Result<String, AssertionLanguageError>)
+    ensures
+        (result matches Err(AssertionLanguageError::MissingSeparator)) ==
+            (forall|i: int| 0 <= i < owner@.len() ==> #[trigger] owner@[i] != ':'),
+        forall|i: int| #[trigger] first_separator(owner@, i) ==> {
+                    let kind = owner@.subrange(0, i);
+                    let id = owner@.subrange(i + 1, owner@.len() as int);
+                    if kind == "project"@ { assertion_language_from(projects, id, implementation@, result) }
+                    else if kind == "script"@ { assertion_language_from(scripts, id, implementation@, result) }
+                    else { result matches Err(AssertionLanguageError::UnsupportedOwner) }
+                },
+{
+    let Some((kind, id)) = split_first_colon(owner) else {
+        return Err(AssertionLanguageError::MissingSeparator);
+    };
+    proof {
+        assert forall|i: int| #[trigger] first_separator(owner@, i) implies i == kind@.len() by {
+            let split = kind@.len() as int;
+            if i < split {
+                assert(owner@[i] != ':');
+            } else if i > split {
+                assert(owner@[split] != ':');
+            }
+        };
+        assert(kind@ == owner@.subrange(0, kind@.len() as int));
+        assert(id@ == owner@.subrange(kind@.len() as int + 1, owner@.len() as int));
+    }
+    let table = if kind == "project" {
+        projects
+    } else if kind == "script" {
+        scripts
+    } else {
+        return Err(AssertionLanguageError::UnsupportedOwner);
+    };
+    let Some(i) = first_registry_row(table, id) else {
+        return Err(AssertionLanguageError::MissingLanguage);
+    };
+    let Some(language) = table.get(i, 1) else {
+        return Err(AssertionLanguageError::MissingLanguage);
+    };
+    if verified_languages::dedicated_test_language(implementation, language) {
+        Ok(language.to_owned())
+    } else {
+        Err(AssertionLanguageError::Mismatch(language.to_owned()))
+    }
+}
+
+pub fn selects_owner(owners: &std::collections::BTreeSet<String>, prefix: &str, id: &str) -> (selected: bool)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(owners),
+    ensures selected == owners.deep_view().contains(prefix@ + ":"@ + id@),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    let key = owner_key(prefix,id);
+    let present = owners.contains(&key);
+    assert(key@ == prefix@ + ":"@ + id@);
+    present
+}
+
 pub enum PairLookupError<'a> {
     MissingTest(&'a str),
     MissingProductionLink,
@@ -50,13 +343,68 @@ pub fn lookup_pair<'a, T, F>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_languages;
-#[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
 #[cfg(not(verus_keep_ghost))]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 use std::path::Path;
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) struct Columns<'a> {
+    pub(crate) rows: &'a [Value],
+    pub(crate) names: &'a [&'a str],
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl RegistryColumns for Columns<'_> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+    fn get(&self, row: usize, col: usize) -> Option<&str> {
+        self.names
+            .get(col)
+            .and_then(|name| self.rows[row][*name].as_str())
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn registered_row<'a>(
+    rows: &'a [Value],
+    columns: &[&str],
+    key: &[&str],
+    exclusive: bool,
+) -> Option<&'a Value> {
+    lookup_row(
+        &Columns {
+            rows,
+            names: columns,
+        },
+        key,
+        exclusive,
+    )
+    .map(|i| &rows[i])
+}
+
+/// CI and full visit the same registry rows in declaration order.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn selected_pairs<'a>(
+    registry: &'a Value,
+    owners: &BTreeSet<String>,
+    mut visit: impl FnMut(&'a [Value], &str, &str, &'a Value) -> Result<(), String>,
+) -> Result<(), String> {
+    for (rows, prefix, field) in [
+        ("projects", "project", "test_project"),
+        ("scripts", "script", "test_script"),
+    ] {
+        let rows = registry[rows].as_array().unwrap();
+        for row in rows {
+            if selects_owner(owners, prefix, row["id"].as_str().unwrap()) {
+                visit(rows, prefix, field, row)?;
+            }
+        }
+    }
+    Ok(())
+}
 
 #[cfg(not(verus_keep_ghost))]
 struct RegistryLinks<'a> {
@@ -154,15 +502,11 @@ pub(crate) fn check<'a>(
     definitions: impl Fn(&str) -> Vec<&'a str>,
     tests_for_owner: &BTreeMap<&str, Vec<&str>>,
 ) -> Result<(), String> {
-    let projects = registry["projects"].as_array().unwrap();
-    let scripts = registry["scripts"].as_array().unwrap();
     let files = filemap["files"].as_array().unwrap();
     let registered = |path: &str, owner: &str| -> Result<(), String> {
-        let matches: Vec<_> = files
-            .iter()
-            .filter(|f| f["path"] == path && f["owner"] == owner)
-            .collect();
-        if matches.len() != 1 || !root.join(path).is_file() {
+        if registered_row(files, &["path", "owner"], &[path, owner], true).is_none()
+            || !root.join(path).is_file()
+        {
             return Err(format!(
                 "E_TEST_PAIR: missing/exclusive owner {owner}: {path}"
             ));
@@ -170,97 +514,96 @@ pub(crate) fn check<'a>(
         Ok(())
     };
     let edge = |from: &str, kind: &str, to: &str| {
-        filemap["project_edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["from"] == from && e["kind"] == kind && e["to"] == to)
+        registered_row(
+            filemap["project_edges"].as_array().unwrap(),
+            &["from", "kind", "to"],
+            &[from, kind, to],
+            false,
+        )
+        .is_some()
     };
-    let owners: BTreeSet<&str> = affected.iter().flat_map(|node| definitions(node)).collect();
-    for (collection, prefix, test_field) in [
-        (projects, "project", "test_project"),
-        (scripts, "script", "test_script"),
-    ] {
-        for row in collection {
-            let id = row["id"].as_str().unwrap();
-            if !owners.contains(format!("{prefix}:{id}").as_str()) {
-                continue;
+    let owners: BTreeSet<String> = affected
+        .iter()
+        .flat_map(|node| definitions(node))
+        .map(str::to_owned)
+        .collect();
+    selected_pairs(registry, &owners, |collection, prefix, test_field, row| {
+        let (production, test) = dedicated_pair(registry, collection, prefix, test_field, row)?;
+        let prod_id = production["id"].as_str().unwrap();
+        let test_id = test["id"].as_str().unwrap();
+        if !edge(
+            &format!("{prefix}:{prod_id}"),
+            "test-execution",
+            &format!("test:{test_id}"),
+        ) {
+            return Err("E_TEST_PAIR: missing explicit pair execution edge".into());
+        }
+        for identity in tests_for_owner
+            .get(format!("{prefix}:{test_id}").as_str())
+            .into_iter()
+            .flatten()
+        {
+            if !edge(&format!("{prefix}:{prod_id}"), "test-execution", identity) {
+                return Err(format!(
+                    "E_TEST_PAIR: missing explicit group execution edge {identity}"
+                ));
             }
-            let (production, test) = dedicated_pair(registry, collection, prefix, test_field, row)?;
-            let prod_id = production["id"].as_str().unwrap();
-            let test_id = test["id"].as_str().unwrap();
-            if !edge(
-                &format!("{prefix}:{prod_id}"),
-                "test-execution",
-                &format!("test:{test_id}"),
-            ) {
-                return Err("E_TEST_PAIR: missing explicit pair execution edge".into());
-            }
-            for identity in tests_for_owner
-                .get(format!("{prefix}:{test_id}").as_str())
-                .into_iter()
-                .flatten()
-            {
-                if !edge(&format!("{prefix}:{prod_id}"), "test-execution", identity) {
-                    return Err(format!(
-                        "E_TEST_PAIR: missing explicit group execution edge {identity}"
-                    ));
+        }
+        for member in [production, test] {
+            let owner = member["id"].as_str().unwrap();
+            if prefix == "script" {
+                let path = member["path"].as_str().unwrap();
+                registered(path, owner)?;
+                if registered_row(collection, &["path"], &[path], true).is_none() {
+                    return Err("E_TEST_PAIR: shared script path".into());
                 }
             }
-            for member in [production, test] {
-                let owner = member["id"].as_str().unwrap();
-                if prefix == "script" {
-                    let path = member["path"].as_str().unwrap();
+            // Legacy paths remain optional opaque owned inputs. No language parsing,
+            // ancestor discovery or inferred output directory belongs to this judge.
+            for field in ["manifest", "lockfile"] {
+                if let Some(path) = member[field].as_str() {
                     registered(path, owner)?;
-                    if collection.iter().filter(|p| p["path"] == path).count() != 1 {
-                        return Err("E_TEST_PAIR: shared script path".into());
-                    }
                 }
-                // Legacy paths remain optional opaque owned inputs. No language parsing,
-                // ancestor discovery or inferred output directory belongs to this judge.
-                for field in ["manifest", "lockfile"] {
-                    if let Some(path) = member[field].as_str() {
-                        registered(path, owner)?;
-                    }
-                }
-                let owned: Vec<_> = files.iter().filter(|f| f["owner"] == owner).collect();
-                if owned.is_empty() {
+            }
+            let owned: Vec<_> = files.iter().filter(|f| f["owner"] == owner).collect();
+            if owned.is_empty() {
+                return Err(format!(
+                    "E_TEST_PAIR: project {owner} has no registered files"
+                ));
+            }
+            for file in owned {
+                registered(file["path"].as_str().unwrap(), owner)?;
+            }
+            for artifact in artifacts.iter().filter(|a| a["owner"] == owner) {
+                let path = artifact["path"].as_str().unwrap();
+                if files
+                    .iter()
+                    .any(|f| path_prefix(f["path"].as_str().unwrap().as_bytes(), path.as_bytes()))
+                {
                     return Err(format!(
-                        "E_TEST_PAIR: project {owner} has no registered files"
+                        "E_TEST_PAIR: generated output contains registered input: {path}"
                     ));
                 }
-                for file in owned {
-                    registered(file["path"].as_str().unwrap(), owner)?;
-                }
-                for artifact in artifacts.iter().filter(|a| a["owner"] == owner) {
-                    let path = artifact["path"].as_str().unwrap();
-                    if files
-                        .iter()
-                        .any(|f| f["path"].as_str().unwrap().starts_with(path))
+                for other in artifacts.iter().filter(|a| a["owner"] != owner) {
+                    let other_path = other["path"].as_str().unwrap();
+                    if path_prefix(path.as_bytes(), other_path.as_bytes())
+                        || path_prefix(other_path.as_bytes(), path.as_bytes())
                     {
                         return Err(format!(
-                            "E_TEST_PAIR: generated output contains registered input: {path}"
+                            "E_TEST_PAIR: overlapping registered outputs: {path}, {other_path}"
                         ));
-                    }
-                    for other in artifacts.iter().filter(|a| a["owner"] != owner) {
-                        let other_path = other["path"].as_str().unwrap();
-                        if path.starts_with(other_path) || other_path.starts_with(path) {
-                            return Err(format!(
-                                "E_TEST_PAIR: overlapping registered outputs: {path}, {other_path}"
-                            ));
-                        }
                     }
                 }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The checked method supplies the helper owner and the original process supplies its argv.
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn assertion_language<'a>(
-    registry: &'a Value,
+pub(crate) fn assertion_language(
+    registry: &Value,
     production: &str,
     implementation: &str,
     test: &str,
@@ -268,31 +611,30 @@ pub(crate) fn assertion_language<'a>(
     operation: &str,
     argv: &[String],
     receipt: &str,
-) -> Result<&'a str, String> {
-    let (kind, id) = owner
-        .split_once(':')
-        .ok_or("assertion helper owner missing")?;
-    let table = match kind {
-        "project" => "projects",
-        "script" => "scripts",
-        _ => {
-            return Err(format!(
-                "E_TEST_BINDING: invalid assertion helper owner {owner}"
-            ));
-        }
+) -> Result<String, String> {
+    let table = |name: &str| Columns {
+        rows: registry[name].as_array().map_or(&[], Vec::as_slice),
+        names: &["id", "language"],
     };
-    let language = registry[table]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)))
-        .and_then(|row| row["language"].as_str())
-        .ok_or_else(|| {
-            format!("E_TEST_BINDING: assertion helper {owner} has no registered language")
-        })?;
-    if !verified_languages::dedicated_test_language(implementation, language) {
-        return Err(format!(
+    match registered_assertion_language(
+        &table("projects"),
+        &table("scripts"),
+        owner,
+        implementation,
+    ) {
+        Ok(language) => Ok(language),
+        Err(AssertionLanguageError::MissingSeparator) => {
+            Err("assertion helper owner missing".into())
+        }
+        Err(AssertionLanguageError::UnsupportedOwner) => Err(format!(
+            "E_TEST_BINDING: invalid assertion helper owner {owner}"
+        )),
+        Err(AssertionLanguageError::MissingLanguage) => Err(format!(
+            "E_TEST_BINDING: assertion helper {owner} has no registered language"
+        )),
+        Err(AssertionLanguageError::Mismatch(language)) => Err(format!(
             "E_TEST_LANGUAGE: {production} declares {implementation:?}, but {test} executed assertion helper {owner} ({language:?}), operation {operation}, argv={}, receipt={receipt}",
             serde_json::json!(argv)
-        ));
+        )),
     }
-    Ok(language)
 }

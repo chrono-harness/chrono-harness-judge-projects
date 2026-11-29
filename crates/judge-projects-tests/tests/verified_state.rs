@@ -17,8 +17,6 @@ use chrono_judge_projects::execute_query;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg(verus_keep_ghost)]
-use vstd::contrib::exec_spec::ExecSpecEq;
 
 #[cfg(verus_keep_ghost)]
 #[path = "proof_support/judge-routes/support/tool.rs"]
@@ -31,7 +29,265 @@ mod release_observation;
 #[path = "impact_summary.rs"]
 mod impact_summary;
 
+#[cfg(verus_keep_ghost)]
+mod judge_response;
+
 verus! {
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_use_only_the_selected_test_plan(test: &String, other: &String)
+    requires test@ != other@, vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    use state::project_dispatch::selected_assertion_plan;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
+    let mut plans = std::collections::BTreeMap::new();
+    plans.insert(other.clone(), 8u8);
+    let unselected = selected_assertion_plan(&plans, test);
+    assert(unselected.is_none());
+    plans.insert(test.clone(), 5u8);
+    let selected = selected_assertion_plan(&plans, test);
+    proof {
+        reveal(vstd::std_specs::btree::btree_map_deep_view_impl);
+        let key = choose|k: String| plans@.contains_key(k) && #[trigger] k.deep_view() == test@;
+        assert(plans@.contains_key(key));
+        assert(plans@[key] == 5u8);
+        if let Some(value) = selected {
+            let observed = choose|k: String| #[trigger] plans@.contains_key(k)
+                && k@ == test@ && plans@[k] == *value;
+            assert(observed == key);
+        }
+    }
+    assert(selected == Some(&5u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_keep_the_first_method_and_receipt<'a>(helper: &'a str, other: &'a str)
+    requires helper@ != other@,
+{
+    use state::project_dispatch::{first_named_operation, observed_name};
+    let rows: &[u8] = &[17u8, 23u8, 29u8];
+    let operation = |row: &u8| -> (name: &'a str)
+        ensures name == if *row == 17 { other } else { helper },
+    {
+        if *row == 17 { other } else { helper }
+    };
+    let found = first_named_operation(rows, helper, operation);
+    proof {
+        assert(rows@[0] == 17 && rows@[1] == 23);
+        if let Some(i) = found {
+            if i == 0 {
+                assert(observed_name(rows, operation, i, helper@, true));
+            }
+            if i > 1 {
+                assert(observed_name(rows, operation, 1, helper@, false));
+            }
+        } else {
+            assert(observed_name(rows, operation, 1, helper@, false));
+        }
+    }
+    assert(found == Some(1usize));
+    let empty: [u8; 0] = [];
+    let missing = first_named_operation(&empty, helper, operation);
+    assert(missing.is_none());
+}
+
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_only_require_a_missing_receipt_for_passed_tests(
+    receipt: &u8, unsuccessful: &str,
+)
+    requires unsuccessful@ != "passed"@,
+{
+    use state::project_dispatch::assertion_receipt;
+    let passed_missing = assertion_receipt::<u8>(None, Some("passed"));
+    let failed_missing = assertion_receipt::<u8>(None, Some(unsuccessful));
+    let status_missing = assertion_receipt::<u8>(None, None);
+    let failed_present = assertion_receipt(Some(receipt), Some(unsuccessful));
+    assert(passed_missing == Err::<Option<&u8>, ()>(()));
+    assert(failed_missing == Ok::<Option<&u8>, ()>(None));
+    assert(status_missing == Ok::<Option<&u8>, ()>(None));
+    assert(failed_present == Ok::<Option<&u8>, ()>(Some(receipt)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn assertion_helpers_compare_operation_and_plan_before_digest(
+    name: &str, plan: &str, wrong: &str, method: &String, error: &String,
+)
+    requires name@ != wrong@, plan@ != wrong@, method@ != wrong@,
+{
+    use state::project_dispatch::assertion_receipt_matches;
+    let bad_operation = assertion_receipt_matches(wrong, name, plan, plan, method.as_str(),
+        || -> Result<String, String> requires false, { Err(error.clone()) });
+    let bad_plan = assertion_receipt_matches(name, name, wrong, plan, method.as_str(),
+        || -> Result<String, String> requires false, { Err(error.clone()) });
+    let bad_method = assertion_receipt_matches(name, name, plan, plan, wrong,
+        || -> (out: Result<String, String>) ensures out == Ok::<String, String>(*method),
+        { Ok(method.clone()) });
+    let accepted = assertion_receipt_matches(name, name, plan, plan, method.as_str(),
+        || -> (out: Result<String, String>) ensures out == Ok::<String, String>(*method),
+        { Ok(method.clone()) });
+    let digest_error = assertion_receipt_matches(name, name, plan, plan, method.as_str(),
+        || -> (out: Result<String, String>) ensures out == Err::<String, String>(*error),
+        { Err(error.clone()) });
+    assert(bad_operation == Ok::<bool, String>(false) && bad_plan == Ok::<bool, String>(false));
+    assert(bad_method == Ok::<bool, String>(false) && accepted == Ok::<bool, String>(true));
+    assert(digest_error == Err::<bool, String>(*error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn duplicate_or_unknown_reports_do_not_consume_a_second_unit(unit: &String, other: &String)
+    requires unit@ != other@, vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
+    let mut seen = std::collections::BTreeSet::new();
+    let accepted = state::admit_report_unit(&mut seen, unit, true, true);
+    let duplicate = state::admit_report_unit(&mut seen, unit, true, true);
+    let unknown = state::admit_report_unit(&mut seen, other, false, true);
+    let bad_digest = state::admit_report_unit(&mut seen, other, true, false);
+    let required = [unit.clone(), other.clone()];
+    let partial = state::required_units_present(&required, &seen);
+    let second = state::admit_report_unit(&mut seen, other, true, true);
+    let complete = state::required_units_present(&required, &seen);
+    assert(accepted && !duplicate && !unknown && !bad_digest && !partial && second && complete);
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_limit_and_tool_observation_boundaries() {
+    let ceiling = 64 * 1024 * 1024;
+    let maximum = state::collection_limit(Some(ceiling));
+    let over_maximum = state::collection_limit(Some(ceiling + 1));
+    let zero = state::collection_limit(Some(0));
+    let missing = state::collection_limit(None);
+    let exact = state::within_collection_bound(109, 109);
+    let beyond = state::within_collection_bound(110, 109);
+    let first = state::consistent_observation(None);
+    let repeated = state::consistent_observation(Some(true));
+    let replaced = state::consistent_observation(Some(false));
+    assert(maximum == Some(ceiling) && over_maximum.is_none() && zero.is_none() && missing.is_none());
+    assert(exact && !beyond && first && repeated && !replaced);
+}
+
+#[cfg(verus_keep_ghost)]
+fn completed_collection_requires_each_original_projection(fields: state::project_dispatch::CompletionProjection)
+    requires !fields.warnings || !fields.removal_sources || !fields.test_sources
+        || !fields.required_units_present || !fields.required_units || !fields.tests || !fields.tools,
+{
+    let mismatched = state::project_dispatch::completed_originals(
+        "chrono-collected-completion/v1", "passed", Some("collect"), "plan", "plan", 0, 0, fields,
+    );
+    assert(!mismatched);
+    let original = state::project_dispatch::completed_originals(
+        "chrono-collected-completion/v1", "passed", Some("collect"), "plan", "plan", 0, 0,
+        state::project_dispatch::CompletionProjection {
+            selected: true, removed: true, warnings: true, test_sources: true,
+            removal_sources: true, required_units_present: true, required_units: true,
+            global_selected: true, tests: true, tools: true,
+        },
+    );
+    assert(original);
+}
+
+#[cfg(verus_keep_ghost)]
+fn runner_uses_registered_program_or_default(path: &str) {
+    let configured = state::project_dispatch::runner_program(Some(path));
+    let default = state::project_dispatch::runner_program(None);
+    assert(configured@ == path@ && default@ == "chrono-harness"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn registry_pairs_keep_first_match_exclusivity_and_literal_prefix<T: state::pair_checks::RegistryColumns>(
+    table: &T, key: &[&str], a: usize, b: usize,
+)
+    requires a < b < table.height(),
+        state::pair_checks::matches_columns(table,a as int,key@),
+        state::pair_checks::matches_columns(table,b as int,key@),
+        forall|i:int| 0 <= i < a ==> !#[trigger] state::pair_checks::matches_columns(table,i,key@),
+{
+    let first = state::pair_checks::lookup_row(table,key,false);
+    let unique = state::pair_checks::lookup_row(table,key,true);
+    assert(first == Some(a));
+    assert(unique.is_none());
+    let exact = state::pair_checks::path_prefix(&[97,98], &[97,98]);
+    let nested = state::pair_checks::path_prefix(&[97,98,99], &[97,98]);
+    let reversed = state::pair_checks::path_prefix(&[97], &[97,98]);
+    let other = state::pair_checks::path_prefix(&[97,99], &[97,98]);
+    assert(exact && nested && !reversed && !other);
+}
+
+#[cfg(verus_keep_ghost)]
+fn absent_and_unique_registry_rows<T: state::pair_checks::RegistryColumns>(table: &T, key: &[&str], row: usize)
+    requires row < table.height(), state::pair_checks::matches_columns(table,row as int,key@),
+        forall|i:int| 0 <= i < table.height() && i != row ==> !#[trigger] state::pair_checks::matches_columns(table,i,key@),
+{
+    let unique = state::pair_checks::lookup_row(table,key,true);
+    assert(unique == Some(row));
+    let project = state::pair_checks::owner_key("project","x");
+    let script = state::pair_checks::owner_key("script","x");
+    proof { reveal_strlit("project"); reveal_strlit("script"); reveal_strlit(":"); reveal_strlit("x"); }
+    assert(project@.len() == 9 && script@.len() == 8);
+}
+
+#[cfg(verus_keep_ghost)]
+fn collector_binds_manifest_header_pins_sources_and_unit_plan(valid: &str, other: &str)
+    requires valid@ != other@,
+{
+    use state::project_dispatch::*;
+    let full = collection_manifest("chrono-full-collection/v1");
+    let ci = collection_manifest("chrono-ci-collection/v1");
+    let both = executable_pins(Some(valid),Some(valid),valid,Some(valid));
+    let absent = executable_pins(None,None,valid,None);
+    let no_judge = executable_pins(None,Some(valid),valid,None);
+    let wrong_runner = executable_pins(Some(other),None,valid,None);
+    let wrong_judge = executable_pins(None,Some(other),valid,Some(valid));
+    assert(full && ci && both && absent && !no_judge && !wrong_runner && !wrong_judge);
+    let fields = [Some(valid),Some(valid),Some(valid),Some(valid),Some(valid)];
+    let header = report_identity(fields,UnitIdentity {base:valid,candidate:valid,tree:valid,registry:valid,context:valid});
+    let wrong_tree = report_identity(fields,UnitIdentity {base:valid,candidate:valid,tree:other,registry:valid,context:valid});
+    let missing = source_bound(Some(valid),None,Some(valid),valid,valid,valid);
+    let wrong_source = source_bound(Some(valid),Some(valid),Some(other),valid,valid,valid);
+    let source = source_bound(Some(valid),Some(valid),Some(valid),valid,valid,valid);
+    assert(header && !wrong_tree && !missing && !wrong_source && source);
+    let observed = tool_input(true,Some(valid),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
+    let bad_file = tool_input(true,Some(valid),|| -> (r:Option<&str>) ensures r == Some(other) { Some(other) },valid);
+    let bad_declaration = tool_input(true,Some(other),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
+    assert(observed && !bad_file && !bad_declaration);
+    proof { reveal_strlit("unit:"); reveal_strlit("u"); reveal_strlit("unit:u"); assert("unit:u"@ =~= "unit:"@ + "u"@); }
+    let unit = unit_plan_receipt(valid,valid,Some("unit:u"),"u",false,0,2,2);
+    let stale = unit_plan_receipt(valid,other,Some("unit:u"),"u",false,0,2,2);
+    let partial = unit_plan_receipt(valid,valid,Some("unit:u"),"u",false,0,1,2);
+    assert(unit && !stale && !partial);
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_one_successful_operation_can_supply_a_collection_receipt(id: &str) {
+    let a = state::OperationRow {operation:id.to_string(),status:"passed".to_string(),
+        receipt:Some(7u8),error:None,original:None::<u8>};
+    let b = state::OperationRow {operation:id.to_string(),status:"passed".to_string(),
+        receipt:Some(8u8),error:None,original:None::<u8>};
+    let one = [a];
+    let accepted = state::operation_receipt(&one,id,Some(true));
+    let missing_route = state::operation_receipt(&one,id,None);
+    assert(one@.len() == 1 && one@[0].operation@ == id@ && one@[0].status@ == "passed"@ && one@[0].receipt == Some(7u8) && one@[0].error.is_none());
+    assert(accepted matches Some(v) && *v == 7u8);
+    assert(missing_route.is_none());
+    let a2 = state::OperationRow {operation:id.to_string(),status:"passed".to_string(),
+        receipt:Some(7u8),error:None,original:None::<u8>};
+    let two = [a2,b];
+    let ambiguous = state::operation_receipt(&two,id,Some(true));
+    assert(two@.len() == 2 && two@[0].operation@ == id@ && two@[1].operation@ == id@);
+    proof { if let Some(r) = ambiguous {
+        let i = choose|i:int| 0 <= i < two.len() && #[trigger] two@[i].operation@ == id@ && two@[i].status@ == "passed"@
+            && two@[i].error.is_none() && two@[i].receipt == Some(*r)
+            && (forall|j:int| 0 <= j < two.len() && j != i ==> #[trigger] two@[j].operation@ != id@);
+        if i == 0 { assert(two@[1].operation@ == id@); } else { assert(two@[0].operation@ == id@); }
+    } }
+    assert(ambiguous.is_none());
+}
+
 #[cfg(verus_keep_ghost)]
 fn native_query_names_match_only_with_their_complete_argument_count() {
     proof {
@@ -162,7 +418,7 @@ fn reciprocal_pair_lookup_chooses_the_forward_link_and_preserves_both_row_identi
 
     use state::pair_checks::{lookup_pair, PairLookupError};
     let lookup = |id: &str| -> (r: Option<u8>) ensures r == (if id@ == "test"@ {Some(17u8)} else {None}), {
-        if <&str>::exec_eq(id, "test") {Some(17)} else {None}
+        if id == "test" {Some(17)} else {None}
     };
     let observed = lookup_pair(2u8, Some("test"), Some("other"), lookup);
     assert(observed == Ok::<_, PairLookupError>((2u8, 17u8)));
@@ -275,7 +531,7 @@ fn nonfirst_output_pair_holds_worker<M: state::operation_claims::Conflict>(
 fn collection_preserves_known_paths_on_rejection<M: state::operation_claims::Conflict>(
     mut known: std::collections::BTreeSet<String>, retained: &String, new_report: &String, paths: &M,
 )
-    requires vstd::laws_cmp::obeys_cmp::<String>(), known@.contains(*retained),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), vstd::std_specs::btree::btree_set_inv(&known), known@.contains(*retained),
         paths.related(retained, new_report),
 {
     let ghost initial = known@;
@@ -286,12 +542,12 @@ fn collection_preserves_known_paths_on_rejection<M: state::operation_claims::Con
 fn collection_adds_a_disjoint_report<M: state::operation_claims::Conflict>(
     mut known: std::collections::BTreeSet<String>, new_report: &String, paths: &M,
 )
-    requires vstd::laws_cmp::obeys_cmp::<String>(), !known@.contains(*new_report),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), vstd::std_specs::btree::btree_set_inv(&known), !known.deep_view().contains(new_report@),
         forall|p:String| known@.contains(p) ==> !#[trigger] paths.related(&p,new_report),
 {
-    let ghost initial = known@;
+    let ghost initial = known.deep_view();
     let accepted = state::operation_claims::reserve_report(&mut known,new_report,paths);
-    assert(accepted && known@ == initial.insert(*new_report));
+    assert(accepted && known.deep_view() == initial.insert(new_report@));
 }
 
 #[cfg(verus_keep_ghost)]
@@ -358,6 +614,9 @@ fn retirement_obligations_keep_the_order_and_original_target()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
     proof { reveal_strlit("passed"); reveal_strlit("failed"); assert("passed"@[0] != "failed"@[0]); }
     let original = "test:old".to_string();
     let replacement = Some("test:new".to_string());
@@ -383,10 +642,10 @@ fn retirement_obligations_keep_the_order_and_original_target()
     let wrong = state::record_removal(&mut targets, &mut sources, &original, &explicit_none, "wrong");
     let global = state::record_removal(&mut targets, &mut sources, &original, &replacement, "global-obligation");
     assert(first && same && !wrong && global);
-    assert(sources@[original]@.len() == 3);
-    assert(sources@[original]@[0]@ == "example"@ && sources@[original]@[1]@ == "harness"@
-        && sources@[original]@[2]@ == "global-obligation"@);
-    assert(state::same_target(targets@[original], replacement));
+    assert(sources.deep_view()[original@].len() == 3);
+    assert(sources.deep_view()[original@][0] == "example"@ && sources.deep_view()[original@][1] == "harness"@
+        && sources.deep_view()[original@][2] == "global-obligation"@);
+    assert(targets.deep_view()[original@] == replacement.deep_view());
 }
 
 fn execution_row(status: &str) -> (row: state::OperationRow<(), ()>)
@@ -399,6 +658,9 @@ fn unit_test_results_require_exact_ownership_and_success()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
     let mut owned = std::collections::BTreeSet::new();
     let mut tests = std::collections::BTreeMap::new();
     let first = "first".to_string();
@@ -415,22 +677,23 @@ fn unit_test_results_require_exact_ownership_and_success()
     let missing = state::unit_test_results_complete(&owned, &tests);
     assert(!missing);
     tests.insert(other.clone(), "passed".to_string());
-    assert(owned@.contains(first) && !tests@.contains_key(first));
+    assert(owned.deep_view().contains(first@) && !tests.deep_view().contains_key(first@));
     let wrong_key = state::unit_test_results_complete(&owned, &tests);
     assert(!wrong_key);
     tests.insert(first.clone(), "passed".to_string());
-    assert(tests@.contains_key(other) && !owned@.contains(other));
+    assert(tests.deep_view().contains_key(other@) && !owned.deep_view().contains(other@));
     let extra = state::unit_test_results_complete(&owned, &tests);
     assert(!extra);
     owned.insert(other.clone());
-    assert(tests@.dom() =~= owned@);
-    assert forall|id: String| owned@.contains(id) implies state::selected_test_passed(tests@, id) by {
-        assert(id == first || id == other);
+    assert(tests.deep_view().dom() =~= owned.deep_view());
+    assert forall|id: String| owned@.contains(id) implies state::selected_test_passed(tests.deep_view(), id) by {
+        assert(owned.deep_view().contains(id@));
+        assert(id@ == first@ || id@ == other@);
     }
     let complete = state::unit_test_results_complete(&owned, &tests);
     assert(complete);
     tests.insert(other.clone(), "failed".to_string());
-    assert(owned@.contains(other) && !state::selected_test_passed(tests@, other));
+    assert(owned.deep_view().contains(other@) && !state::selected_test_passed(tests.deep_view(), other));
     let failed = state::unit_test_results_complete(&owned, &tests);
     assert(!failed);
 }
@@ -439,6 +702,9 @@ fn whole_report_distinguishes_blocked_failed_error_and_unselected_tests()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
     broadcast use vstd::array::group_array_axioms;
     proof {
         reveal_strlit("passed"); reveal_strlit("failed"); reveal_strlit("error"); reveal_strlit("passed ");
@@ -471,8 +737,8 @@ fn whole_report_distinguishes_blocked_failed_error_and_unselected_tests()
     let key = "test:actual".to_string();
     selected.push(key.clone());
     let missing = state::evidence_query::report_passed(&passed, 0, &selected, &tests);
-    assert(selected@[0] == key);
-    assert(!state::selected_test_passed(tests@, selected@[0]));
+    assert(selected@[0]@ == key@);
+    assert(!state::selected_test_passed(tests.deep_view(), selected@[0]));
     assert(!missing);
     tests.insert(key.clone(), "passed".to_string());
     let covered = state::evidence_query::report_passed(&passed, 0, &selected, &tests);
@@ -482,18 +748,184 @@ fn whole_report_distinguishes_blocked_failed_error_and_unselected_tests()
     let failure = "failed".to_string();
     tests.insert(other.clone(), failure.clone());
     broadcast use vstd::map_lib::group_map_properties;
-    assert(tests@.dom().contains(other));
-    assert(tests@[other] == failure);
-    assert(tests@.values().contains(failure));
+    assert(tests.deep_view()[other@] == failure@);
+    proof {
+        reveal(vstd::std_specs::btree::btree_map_deep_view_impl);
+        let key = choose|s: String| tests@.contains_key(s) && #[trigger] s.deep_view() == other@;
+        assert(tests@[key]@ == failure@);
+        assert(tests@.values().contains(tests@[key]));
+    }
     assert(!state::all_test_statuses_passed(tests@));
     let extra_failed = state::evidence_query::report_passed(&passed, 0, &selected, &tests);
     assert(!extra_failed);
+}
+
+#[cfg(verus_keep_ghost)]
+fn receipt_replies_and_operation_rows_preserve_the_actual_reason(
+    id: String, other: String, check: Result<(), String>, failure: Option<String>, exit: i32,
+    message: String, publish: Result<u8, String>,
+)
+    requires id@ != other@,
+{
+    let good = state::receipt_reply(id.as_str(),id.as_str(),id.as_str(),id.as_str(),Ok(None));
+    assert(good.is_ok());
+    let mismatch = state::receipt_reply(id.as_str(),id.as_str(),id.as_str(),other.as_str(),Ok(Some(message.clone())));
+    assert(mismatch matches Err(s) && s@ == "E_RECEIPT_MISMATCH: routes response refers to another plan or operation"@);
+    let invalid = state::receipt_reply(id.as_str(),id.as_str(),id.as_str(),id.as_str(),Err(()));
+    assert(invalid matches Err(s) && s@ == "E_RECEIPT_MISMATCH: invalid receipt comparison"@);
+    let schema = state::receipt_reply(id.as_str(),id.as_str(),id.as_str(),id.as_str(),Ok(Some(message.clone())));
+    assert(schema == Err::<(),String>(message));
+    let inspect = |_r: &u8| -> (v: (Result<(),String>,Option<String>,i32))
+        ensures v == (check,failure,exit),
+    { (check, failure, exit) };
+    let diagnose = |_r: &u8,_code: i32| -> (v: String) ensures v@ == message@, { message.clone() };
+    let row: state::OperationRow<u8,u8> = state::operation_result(id.clone(),Ok(3u8),inspect,diagnose);
+    assert(row.operation == id && row.receipt == Some(3u8) && row.original.is_none());
+    proof {
+        let o = choose|o: (Result<(),String>,Option<String>,i32)|
+            #[trigger] inspect.ensures((&3u8,), o) && match (o.0,o.1) {
+                (Err(e),_) | (Ok(()),Some(e)) => row.status@ == "error"@ && row.error == Some(e),
+                (Ok(()),None) => if o.2 == 0 { row.status@ == "passed"@ && row.error.is_none() }
+                    else { row.status@ == "failed"@ && (row.error matches Some(e)
+                           && diagnose.ensures((&3u8,o.2), e)) },
+            };
+        assert(o == (check,failure,exit));
+        if check.is_ok() && failure.is_none() && exit != 0 {
+            assert(row.error.is_some());
+            assert(diagnose.ensures((&3u8,exit),row.error.unwrap()));
+            assert(row.error.unwrap()@ == message@);
+        }
+    }
+    assert(match check {
+        Err(e) => row.status@ == "error"@ && row.error == Some(e),
+        Ok(()) => match failure {
+            Some(e) => row.status@ == "error"@ && row.error == Some(e),
+            None => if exit == 0 { row.status@ == "passed"@ && row.error.is_none() }
+                else { row.status@ == "failed"@ && (row.error matches Some(e) && e@ == message@) },
+        },
+    });
+    let describe = |previous: Option<String>, e: String| -> (text: String)
+        ensures text == if previous.is_some() { previous.unwrap() } else { e },
+    { match previous { Some(old) => old, None => e } };
+    let ghost before = row;
+    let ghost retained = publish;
+    let out = state::published_operation(row,publish,describe);
+    assert(out.receipt == Some(3u8) && out.operation == id);
+    proof { match retained {
+        Ok(file) => { assert(out.original == Some(file) && out.status == before.status && out.error == before.error); },
+        Err(error) => { assert(out.status@ == "error"@ && out.original.is_none()
+            && out.error == if before.error.is_some() { before.error } else { Some(error) }); },
+    } }
+}
+
+#[cfg(verus_keep_ghost)]
+fn coverage_stream_selection_observes_order_bounds_and_completeness() {
+    let bytes: [u8;5] = [65u8,10u8,66u8,10u8,67u8];
+    assert(bytes@ =~= seq![65u8,10u8,66u8,10u8,67u8]);
+    let inspect = |a: usize,b: usize| -> (v: Option<usize>)
+        ensures v == if a == 0 { None } else { Some(a) },
+    { if a == 0 { None } else { Some(a) } };
+    let incomplete = state::first_coverage_line(&bytes,false,inspect);
+    assert(incomplete.is_none());
+    let observed = state::first_coverage_line(&bytes,true,inspect);
+    assert(state::whole_line(bytes@,2,3));
+    assert forall|a: usize,b: usize| state::whole_line(bytes@,a as int,b as int)
+        implies (a == 0 || a == 2 || a == 4) by {};
+    proof {
+        if let Some(value) = observed {
+            let (a,b) = choose|a: usize,b: usize| state::whole_line(bytes@,a as int,b as int)
+                && #[trigger] inspect.ensures((a,b),Some(value))
+                && forall|i: usize,j: usize| i < a && state::whole_line(bytes@,i as int,j as int)
+                    ==> #[trigger] inspect.ensures((i,j),None);
+            if a > 2 { assert(inspect.ensures((2usize,3usize),None)); }
+            assert(a == 2);
+            assert(inspect.ensures((a,b),Some(value)));
+        } else {
+            assert(inspect.ensures((2usize,3usize),None));
+        }
+    }
+    assert(observed == Some(2usize));
+    let alternate = || -> (v: Option<usize>) ensures v == Some(7usize), { Some(7usize) };
+    let err = state::preferred_diagnostic(observed,alternate);
+    let fallback = state::preferred_diagnostic(incomplete,alternate);
+    assert(err == Some(2usize) && fallback == Some(7usize));
+    let yes = || -> (r: bool) ensures r, { true };
+    let no = || -> (r: bool) ensures !r, { false };
+    let valid = state::coverage_detail("E_VERUS_COVERAGE",1024,yes,no);
+    let space = state::coverage_detail("E_VERUS_COVERAGE",1,no,no);
+    let control = state::coverage_detail("E_VERUS_COVERAGE",9,yes,yes);
+    assert(valid && !space && !control);
+}
+
+#[cfg(verus_keep_ghost)]
+fn prerequisite_and_test_outcomes_use_only_the_named_operations(
+    first: String, second: String, foreign: String, test: String, other: String, failure: String,
+)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), first@ != second@, first@ != foreign@,
+        second@ != foreign@, test@ != other@, failure@ != "passed"@,
+{
+    use state::Prerequisites::{Blocked, Passed, Waiting};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
+    let mut statuses = std::collections::BTreeMap::new();
+    let mut tests = std::collections::BTreeMap::new();
+    let empty: [String; 0] = [];
+    let required = [first.clone(), second.clone(), first.clone()];
+    let mut predecessors = std::collections::BTreeSet::new();
+    let observed = state::prerequisite_status(&predecessors, &statuses);
+    assert(observed == Passed);
+    predecessors.insert(first.clone());
+    predecessors.insert(second.clone());
+    let shared = [first.clone()];
+    assert(required.deep_view() =~= seq![first@, second@, first@]);
+    assert(shared.deep_view() =~= seq![first@]);
+    assert(predecessors.deep_view() =~= set![first@, second@]);
+    assert(predecessors.deep_view().contains(first@) && predecessors.deep_view().contains(second@));
+    statuses.insert(foreign.clone(), failure.clone());
+    assert(!statuses.deep_view().contains_key(first@) && !statuses.deep_view().contains_key(second@));
+    state::record_executed_test(&mut tests, &other, &empty, &statuses);
+    assert(tests.deep_view()[other@] == "passed"@);
+    let observed = state::prerequisite_status(&predecessors, &statuses);
+    assert(!state::selected_test_passed(statuses.deep_view(), first) && predecessors.deep_view().contains(first@));
+    assert forall|id: String| #[trigger] predecessors@.contains(id) implies
+        (!statuses.deep_view().contains_key(id@) || state::selected_test_passed(statuses.deep_view(), id)) by {
+        assert(predecessors.deep_view().contains(id@));
+        assert(id@ == first@ || id@ == second@);
+    }
+    assert(observed == Waiting);
+    statuses.insert(second.clone(), failure.clone());
+    assert(statuses.deep_view()[second@] != "passed"@ && predecessors.deep_view().contains(second@));
+    let observed = state::prerequisite_status(&predecessors, &statuses);
+    assert(observed == Blocked);
+    state::record_executed_test(&mut tests, &test, &required, &statuses);
+    assert(tests.deep_view()[test@] == "failed"@ && tests.deep_view()[other@] == "passed"@);
+    statuses.insert(second.clone(), "passed".to_string());
+    let observed = state::prerequisite_status(&predecessors, &statuses);
+    assert(!state::selected_test_passed(statuses.deep_view(), first) && predecessors.deep_view().contains(first@));
+    assert forall|id: String| #[trigger] predecessors@.contains(id) implies
+        (!statuses.deep_view().contains_key(id@) || state::selected_test_passed(statuses.deep_view(), id)) by {
+        assert(predecessors.deep_view().contains(id@));
+        assert(id@ == first@ || id@ == second@);
+    }
+    assert(observed == Waiting);
+    state::record_executed_test(&mut tests, &other, &shared, &statuses);
+    assert(tests.deep_view()[other@] == "failed"@ && tests.deep_view()[test@] == "failed"@);
+    statuses.insert(first.clone(), "passed".to_string());
+    let observed = state::prerequisite_status(&predecessors, &statuses);
+    assert(observed == Passed);
+    state::record_executed_test(&mut tests, &test, &required, &statuses);
+    assert(tests.deep_view()[test@] == "passed"@ && tests.deep_view()[other@] == "failed"@);
 }
 
 fn selected_outcome_covers_only_the_selected_ids()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::set::Set::lemma_map_contains;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_deepview_dom;
+    proof { state::string_order_compares_text(); }
     let mut selected = Vec::new();
     let mut results = std::collections::BTreeMap::new();
     let key = "test:selected".to_string();
@@ -509,24 +941,24 @@ fn selected_outcome_covers_only_the_selected_ids()
     let empty = state::uncovered_test(&selected, &results);
     assert(empty.is_none());
     selected.push(key.clone());
-    assert(selected@ =~= seq![key]);
-    assert(!results@.contains_key(key));
+    assert(selected.deep_view() =~= seq![key@]);
+    assert(!results.deep_view().contains_key(key@));
     let missing = state::uncovered_test(&selected, &results);
-    if missing.is_none() { assert(selected@[0] == key); }
-    assert(missing == Some(&key));
+    if missing.is_none() { assert(selected@[0]@ == key@); }
+    assert(missing matches Some(actual) && actual@ == key@);
     results.insert(key.clone(), "passed ".to_string());
     let suffix = state::uncovered_test(&selected, &results);
-    assert(suffix == Some(&key));
+    assert(suffix matches Some(actual) && actual@ == key@);
     results.insert(key.clone(), "passed".to_string());
     let complete = state::uncovered_test(&selected, &results);
     assert(complete.is_none());
     selected.push(other.clone());
-    assert(selected@ =~= seq![key, other]);
-    assert(state::selected_test_passed(results@, key));
-    assert(!state::selected_test_passed(results@, other));
+    assert(selected.deep_view() =~= seq![key@, other@]);
+    assert(state::selected_test_passed(results.deep_view(), key));
+    assert(!state::selected_test_passed(results.deep_view(), other));
     let failed = state::uncovered_test(&selected, &results);
-    if failed.is_none() { assert(selected@[1] == other); }
-    assert(failed == Some(&other));
+    if failed.is_none() { assert(selected@[1]@ == other@); }
+    assert(failed matches Some(actual) && actual@ == other@);
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -610,14 +1042,14 @@ fn blocked_is_terminal_without_a_process_and_unknown_receipts_stay_unknown() {
     let blocked_known = state::terminal(&blocked);
     assert(blocked_known);
     let completed = state::operation_state(&blocked);
-    let exact_completed = <&str>::exec_eq(completed, "completed");
+    let exact_completed = completed == "completed";
     assert(exact_completed);
     let claimed_success = state::OperationObservation { status: "passed", process_terminal: None };
     let no_receipt = state::terminal(&claimed_success);
     assert(!no_receipt);
     let returned_unknown = state::OperationObservation { status: "passed", process_terminal: Some(false) };
     let unknown = state::operation_state(&returned_unknown);
-    let exact_unknown = <&str>::exec_eq(unknown, "unknown");
+    let exact_unknown = unknown == "unknown";
     assert(exact_unknown);
 }
 
@@ -686,7 +1118,7 @@ fn original_identity_requires_the_complete_digest_and_exact_length() {
     assert(case.is_err());
     match case {
         Err(message) => {
-            let exact = <&str>::exec_eq(message, "operation original differs from the actual process result");
+            let exact = message == "operation original differs from the actual process result";
             assert(exact);
         },
         Ok(()) => { assert(false); },

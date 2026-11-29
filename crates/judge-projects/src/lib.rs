@@ -5,7 +5,211 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_map_inv;
+
 verus! {
+pub open spec fn field_text(v: Option<&str>) -> Option<Seq<char>> {
+    match v { Some(s) => Some(s@), None => None }
+}
+
+pub(crate) fn has_text(value: Option<&str>, expected: &str) -> (same: bool)
+    ensures same == (field_text(value) == Some(expected@)),
+{
+    match value {
+        None => false,
+        Some(s) => s == expected,
+    }
+}
+
+pub(crate) fn selected_assertion_plan<'a, P>(
+    selected: &'a std::collections::BTreeMap<String, P>, test: &String,
+) -> (plan: Option<&'a P>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(selected),
+    ensures match plan {
+        Some(value) => exists|key: String| #[trigger] selected@.contains_key(key)
+            && key@ == test@ && selected@[key] == *value,
+        None => forall|key: String| #[trigger] selected@.contains_key(key) ==> key@ != test@,
+    },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { super::string_order_compares_text(); }
+    selected.get(test)
+}
+
+pub(crate) open spec fn observed_name<'a, 'op, T, F: Fn(&'a T) -> &'op str>(
+    rows: &'a [T], operation: F, i: usize, name: Seq<char>, equal: bool,
+) -> bool {
+    exists|actual: &'op str| #[trigger] operation.ensures((&rows[i as int],), actual)
+        && (actual@ == name) == equal
+}
+
+/// Use the first matching row, including when that row has no receipt.
+pub(crate) fn first_named_operation<'a, 'op, T, F>(rows: &'a [T], name: &str, operation: F)
+    -> (found: Option<usize>)
+    where F: Fn(&'a T) -> &'op str,
+    requires forall|i: usize| i < rows.len() ==> #[trigger] operation.requires((&rows[i as int],)),
+    ensures match found {
+        Some(i) => i < rows.len() && observed_name(rows, operation, i, name@, true)
+            && (forall|j: usize| j < i ==> #[trigger] observed_name(rows, operation, j, name@, false)),
+        None => forall|j: usize| j < rows.len() ==> #[trigger] observed_name(rows, operation, j, name@, false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j: usize| j < rows.len() ==> #[trigger] operation.requires((&rows[j as int],)),
+            forall|j: usize| j < i ==> #[trigger] observed_name(rows, operation, j, name@, false),
+        decreases rows.len() - i,
+    {
+        let actual = operation(&rows[i]);
+        if has_text(Some(actual), name) {
+            assert(observed_name(rows, operation, i, name@, true));
+            return Some(i);
+        }
+        assert(observed_name(rows, operation, i, name@, false));
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn assertion_receipt<'a, R>(receipt: Option<&'a R>, status: Option<&str>)
+    -> (result: Result<Option<&'a R>, ()>)
+    ensures result == if receipt.is_none() && field_text(status) == Some("passed"@) {
+        Err(())
+    } else { Ok(receipt) },
+{
+    if receipt.is_none() && has_text(status, "passed") { Err(()) } else { Ok(receipt) }
+}
+
+/// Compare operation and plan identity before serializing and hashing the method.
+pub(crate) fn assertion_receipt_matches<D>(
+    operation: &str, expected_operation: &str, plan: &str, expected_plan: &str,
+    method: &str, digest: D,
+) -> (result: Result<bool, String>)
+    where D: FnOnce() -> Result<String, String>,
+    requires operation@ == expected_operation@ && plan@ == expected_plan@ ==> digest.requires(()),
+    ensures if operation@ != expected_operation@ || plan@ != expected_plan@ {
+        result == Ok::<bool, String>(false)
+    } else {
+        exists|expected: Result<String, String>| #[trigger] digest.ensures((), expected)
+            && result == match expected {
+                Ok(value) => Ok::<bool, String>(method@ == value@),
+                Err(error) => Err::<bool, String>(error),
+            }
+    },
+{
+    if !has_text(Some(operation), expected_operation) || !has_text(Some(plan), expected_plan) {
+        return Ok(false);
+    }
+    Ok(has_text(Some(method), &digest()?))
+}
+
+pub(crate) fn collection_manifest(schema: &str) -> (accepted: bool)
+    ensures accepted == (schema@ == "chrono-full-collection/v1"@ || schema@ == "chrono-ci-collection/v1"@),
+{
+    has_text(Some(schema),"chrono-full-collection/v1") || has_text(Some(schema),"chrono-ci-collection/v1")
+}
+
+/// Both manifest producers may omit either pin. A supplied pin must match its original.
+pub(crate) fn executable_pins(runner: Option<&str>, judge: Option<&str>, expected_runner: &str, expected_judge: Option<&str>) -> (accepted: bool)
+    ensures accepted == ((runner.is_none() || field_text(runner) == Some(expected_runner@))
+        && (judge.is_none() || field_text(judge) == field_text(expected_judge))),
+{
+    let runner_ok = match runner { None => true, Some(pin) => has_text(Some(pin),expected_runner) };
+    runner_ok && match judge { None => true, Some(pin) => has_text(expected_judge,pin) }
+}
+
+/// These string identities travel together with the typed JSON DELTA and environment.
+pub(crate) struct UnitIdentity<'a> {
+    pub base: &'a str,
+    pub candidate: &'a str,
+    pub tree: &'a str,
+    pub registry: &'a str,
+    pub context: &'a str,
+}
+
+pub(crate) fn report_identity(actual: [Option<&str>; 5], expected: UnitIdentity) -> (accepted: bool)
+    ensures accepted == (field_text(actual[0]) == Some(expected.base@)
+        && field_text(actual[1]) == Some(expected.candidate@) && field_text(actual[2]) == Some(expected.tree@)
+        && field_text(actual[3]) == Some(expected.registry@) && field_text(actual[4]) == Some(expected.context@)),
+{
+    has_text(actual[0],expected.base) && has_text(actual[1],expected.candidate)
+        && has_text(actual[2],expected.tree) && has_text(actual[3],expected.registry)
+        && has_text(actual[4],expected.context)
+}
+
+/// Environment declaration and effective candidate file must both bind the same tool bytes.
+pub(crate) fn tool_input<'a,F: FnOnce() -> Option<&'a str>>(path_matches: bool, declaration: Option<&str>, candidate: F, digest: &str) -> (bound: bool)
+    requires path_matches && field_text(declaration) == Some(digest@) ==> candidate.requires(()),
+    ensures (!path_matches || field_text(declaration) != Some(digest@)) ==> !bound,
+        path_matches && field_text(declaration) == Some(digest@) ==>
+            exists|got: Option<&str>| #[trigger] candidate.ensures((),got) && bound == (field_text(got) == Some(digest@)),
+{
+    if !path_matches || !has_text(declaration,digest) { return false; }
+    let got = candidate();
+    assert(candidate.ensures((),got));
+    has_text(got,digest)
+}
+
+pub(crate) fn source_bound(unit: Option<&str>, path: Option<&str>, digest: Option<&str>,
+    expected_unit: &str, expected_path: &str, expected_digest: &str) -> (bound: bool)
+    ensures bound == (field_text(unit) == Some(expected_unit@) && field_text(path) == Some(expected_path@)
+        && field_text(digest) == Some(expected_digest@)),
+{
+    has_text(unit,expected_unit) && has_text(path,expected_path) && has_text(digest,expected_digest)
+}
+
+/// The retained summary is a projection of verified originals, not an independent report.
+pub(crate) struct CompletionProjection {
+    pub selected: bool,
+    pub removed: bool,
+    pub warnings: bool,
+    pub test_sources: bool,
+    pub removal_sources: bool,
+    pub required_units_present: bool,
+    pub required_units: bool,
+    pub global_selected: bool,
+    pub tests: bool,
+    pub tools: bool,
+}
+
+pub(crate) fn completed_originals(
+    schema: &str, status: &str, scope: Option<&str>, plan: &str, expected_plan: &str,
+    executed: usize, blocked: usize, fields: CompletionProjection,
+) -> (accepted: bool)
+    ensures accepted == (schema@ == "chrono-collected-completion/v1"@ && status@ == "passed"@
+        && field_text(scope) == Some("collect"@) && plan@ == expected_plan@
+        && executed == 0 && blocked == 0 && fields.selected && fields.removed && fields.warnings
+        && fields.test_sources && fields.removal_sources && fields.required_units_present
+        && fields.required_units && fields.global_selected && fields.tests && fields.tools),
+{
+    has_text(Some(schema), "chrono-collected-completion/v1")
+        && has_text(Some(status), "passed") && has_text(scope, "collect")
+        && has_text(Some(plan), expected_plan) && executed == 0 && blocked == 0
+        && fields.selected && fields.removed && fields.warnings && fields.test_sources
+        && fields.removal_sources && fields.required_units_present && fields.required_units
+        && fields.global_selected && fields.tests && fields.tools
+}
+
+pub(crate) fn runner_program(configured: Option<&str>) -> (name: &str)
+    ensures name@ == match configured { Some(path) => path@, None => "chrono-harness"@ },
+{
+    match configured { Some(path) => path, None => "chrono-harness" }
+}
+
+/// A contribution binds the current route plan and unit before its operation rows can be used.
+pub(crate) fn unit_plan_receipt(plan: &str, expected_plan: &str, scope: Option<&str>, unit: &str,
+    completed: bool, blocked: usize, executed: usize, operations: usize) -> (accepted: bool)
+    ensures accepted == (plan@ == expected_plan@ && field_text(scope) == Some("unit:"@ + unit@)
+        && !completed && blocked == 0 && executed == operations),
+{
+    let mut expected_scope = "unit:".to_string();
+    vstd::string::StringExecFns::append(&mut expected_scope,unit);
+    has_text(Some(plan),expected_plan) && has_text(scope,expected_scope.as_str()) && !completed
+        && blocked == 0 && executed == operations
+}
+
 /// Apply the scheduler's capacity, prerequisite and live-claim observations.
 pub(crate) fn can_dispatch<W: FnOnce() -> bool, C: FnOnce() -> bool>(
     running: usize, limit: usize, waiting: W, conflict: C,
@@ -166,11 +370,9 @@ fn execute(
                     continue;
                 }
                 let op = &plan.operations[index];
-                if op
-                    .predecessors
-                    .iter()
-                    .any(|id| statuses.get(id).is_some_and(|s| s != "passed"))
-                {
+                let prerequisites =
+                    verified_state::prerequisite_status(&op.predecessors, &statuses);
+                if prerequisites == verified_state::Prerequisites::Blocked {
                     tracing::info!(
                         event_id = "projects.operation_blocked",
                         operation = op.method.operation,
@@ -192,7 +394,7 @@ fn execute(
                 if !can_dispatch(
                     running.len(),
                     dispatch.max_running.get(),
-                    || op.predecessors.iter().any(|id| !statuses.contains_key(id)),
+                    || prerequisites == verified_state::Prerequisites::Waiting,
                     || {
                         plan.scheduling.as_ref().is_some_and(|policy| {
                             running.iter().any(|i: &usize| {
@@ -296,18 +498,7 @@ fn execute(
         }
     }
     for (test, p) in &plan.selected {
-        results.tests.insert(
-            test.clone(),
-            if p.operations
-                .iter()
-                .all(|id| statuses.get(id).map(String::as_str) == Some("passed"))
-            {
-                "passed"
-            } else {
-                "failed"
-            }
-            .into(),
-        );
+        verified_state::record_executed_test(&mut results.tests, test, &p.operations, &statuses);
     }
     state.finish(&mut results)?;
     Ok(results)
@@ -315,12 +506,16 @@ fn execute(
 
 #[cfg(not(verus_keep_ghost))]
 fn reported_coverage_cause(bytes: &[u8], complete: bool) -> Option<&str> {
-    bytes.split(|&byte| byte == b'\n').find_map(|line| {
+    verified_state::first_coverage_line(bytes, complete, |start, end| {
+        let line = &bytes[start..end];
         let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)).ok()?;
         let (code, detail) = line.split_once(": ")?;
-        (verified_state::report_coverage_cause(complete, code, detail.len())
-            && !detail.trim().is_empty()
-            && !detail.chars().any(char::is_control))
+        verified_state::coverage_detail(
+            code,
+            detail.len(),
+            || !detail.trim().is_empty(),
+            || detail.chars().any(char::is_control),
+        )
         .then_some(line)
     })
 }
@@ -351,56 +546,38 @@ fn execute_operation(
         let process = state.as_ref().unwrap().execute(&spec, &tool.sha256)?;
         Receipt::observe(plan, op, process, runner)
     })();
-    let (receipt, error, status) = match result {
-        Ok(receipt) => {
-            let infrastructure = routes
-                .check_receipt(plan, op, &receipt)
-                .err()
-                .or_else(|| receipt.process.failure.clone());
-            let (error, status) = if let Some(error) = infrastructure {
-                (Some(error), "error")
-            } else if receipt.process.exit_code != 0 {
-                let process = &receipt.process;
-                let exit = format!("operation exit {}", process.exit_code);
-                let cause = reported_coverage_cause(&process.stderr_bytes, process.stderr_complete)
-                    .or_else(|| {
-                        reported_coverage_cause(&process.stdout_bytes, process.stdout_complete)
-                    });
-                let message = match cause {
-                    Some(line) => format!("{line} ({exit})"),
-                    None => exit,
-                };
-                (Some(message), "failed")
-            } else {
-                (None, "passed")
-            };
-            (Some(receipt), error, status)
-        }
-        Err(e) => (None, Some(e), "error"),
-    };
-    let mut row = OperationResult {
-        operation: op.method.operation.clone(),
-        status: status.into(),
-        receipt,
-        error,
-        original: None,
-    };
-    if let Some(state) = state {
-        match state.finish(&row) {
-            Ok(original) => row.original = Some(original),
-            Err(error) => {
-                row.error = Some(format!(
-                    "{}operation original publication: {error}",
-                    row.error
-                        .as_ref()
-                        .map(|e| format!("{e}; "))
-                        .unwrap_or_default()
-                ));
-                row.status = "error".into();
+    let row = verified_state::operation_result(
+        op.method.operation.clone(),
+        result,
+        |receipt| {
+            (
+                routes.check_receipt(plan, op, receipt),
+                receipt.process.failure.clone(),
+                receipt.process.exit_code,
+            )
+        },
+        |receipt, code| {
+            let process = &receipt.process;
+            let exit = format!("operation exit {code}");
+            let cause = verified_state::preferred_diagnostic(
+                reported_coverage_cause(&process.stderr_bytes, process.stderr_complete),
+                || reported_coverage_cause(&process.stdout_bytes, process.stdout_complete),
+            );
+            match cause {
+                Some(line) => format!("{line} ({exit})"),
+                None => exit,
             }
-        }
+        },
+    );
+    if let Some(state) = state {
+        let original = state.finish(&row);
+        verified_state::published_operation(row, original, |previous, error| match previous {
+            Some(previous) => format!("{previous}; operation original publication: {error}"),
+            None => format!("operation original publication: {error}"),
+        })
+    } else {
+        row
     }
-    row
 }
 /// Validate the caller's affected pairs in a fixed project registry.
 #[cfg(not(verus_keep_ghost))]
@@ -425,19 +602,9 @@ pub fn check_pairs_with(
     let Query { registry, owners } =
         serde_json::from_reader(input).map_err(|error| error.to_string())?;
     validate(&registry)?;
-    for (key, prefix, test_field) in [
-        ("projects", "project", "test_project"),
-        ("scripts", "script", "test_script"),
-    ] {
-        let collection = registry[key].as_array().unwrap();
-        for row in collection {
-            let id = row["id"].as_str().unwrap();
-            if owners.contains(&format!("{prefix}:{id}")) {
-                pair_checks::dedicated_pair(&registry, collection, prefix, test_field, row)?;
-            }
-        }
-    }
-    Ok(())
+    pair_checks::selected_pairs(&registry, &owners, |rows, prefix, field, row| {
+        pair_checks::dedicated_pair(&registry, rows, prefix, field, row).map(|_| ())
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -542,22 +709,15 @@ fn collect_reports(
     let limits = req.observations["execution_units"]["collection_limits"]
         .as_object()
         .ok_or("E_COLLECTION_INPUT: collection limits missing")?;
-    let manifest_limit = limits["manifest_bytes"]
-        .as_u64()
-        .filter(|n| *n > 0 && *n <= 64 * 1024 * 1024)
+    let manifest_limit = verified_state::collection_limit(limits["manifest_bytes"].as_u64())
         .ok_or("E_COLLECTION_INPUT: invalid manifest limit")?;
-    let report_limit = limits["report_bytes"]
-        .as_u64()
-        .filter(|n| *n > 0 && *n <= 64 * 1024 * 1024)
+    let report_limit = verified_state::collection_limit(limits["report_bytes"].as_u64())
         .ok_or("E_COLLECTION_INPUT: invalid report limit")?;
     let bytes = report_bytes(&mut originals, &manifest_path, None, manifest_limit)
         .map_err(|e| format!("E_COLLECTION_INPUT: manifest: {e}"))?;
     let manifest_sha256 = wire::sha256(&bytes);
     let manifest: wire::FullManifest = reader.decode(&bytes)?;
-    if !matches!(
-        manifest.schema.as_str(),
-        "chrono-full-collection/v1" | "chrono-ci-collection/v1"
-    ) {
+    if !collection_manifest(&manifest.schema) {
         return Err("E_COLLECTION_INPUT: unsupported manifest schema".into());
     }
     let mut seen = BTreeSet::new();
@@ -571,14 +731,16 @@ fn collect_reports(
     let mut test_sources = BTreeMap::<String, Vec<String>>::new();
     let mut removal_sources = BTreeMap::<String, Vec<String>>::new();
     for input in &manifest.reports {
-        if !units.contains_key(&input.unit)
-            || !seen.insert(input.unit.clone())
-            || !wire::is_digest(&input.sha256)
-        {
+        if !verified_state::admit_report_unit(
+            &mut seen,
+            &input.unit,
+            units.contains_key(&input.unit),
+            wire::is_digest(&input.sha256),
+        ) {
             return Err("E_COLLECTION_INPUT: unknown or duplicate unit report".into());
         }
         let expected_path: String = originals.call(json!({"operation":"resolve-original","original":{"path":units[&input.unit].report_path,"sha256":input.sha256},"transport":input.artifacts}))?;
-        if input.path != expected_path {
+        if !has_text(Some(&input.path), &expected_path) {
             return Err(format!(
                 "E_COLLECTION_INPUT: unit report path differs from registration: {}",
                 input.unit
@@ -589,29 +751,24 @@ fn collect_reports(
         }
         let report_bytes = report_bytes(&mut originals, &input.path, None, report_limit)
             .map_err(|e| format!("E_COLLECTION_INPUT: {}: {e}", input.unit))?;
-        if wire::sha256(&report_bytes) != input.sha256 {
+        if !has_text(Some(&wire::sha256(&report_bytes)), &input.sha256) {
             return Err(format!(
                 "E_COLLECTION_INPUT: report digest mismatch: {}",
                 input.unit
             ));
         }
         let report = reader.decode::<Value>(&report_bytes)?;
-        if reader.call::<u64>(json!({"operation":"report-transport-bytes", "report":report,"metadata_bytes": report_bytes.len()}))?
-            > report_limit
-        {
+        if !transport_within_bound(&mut reader, &report, report_bytes.len(), report_limit)? {
             return Err(
                 "full unit metadata and original streams exceed registered report bound".into(),
             );
         }
-        if input
-            .runner_sha256
-            .as_deref()
-            .is_some_and(|pin| pin != req.runner.sha256)
-            || input
-                .judge_sha256
-                .as_deref()
-                .is_some_and(|pin| pin != report["judge_sha256"].as_str().unwrap_or_default())
-        {
+        if !executable_pins(
+            input.runner_sha256.as_deref(),
+            input.judge_sha256.as_deref(),
+            &req.runner.sha256,
+            Some(report["judge_sha256"].as_str().unwrap_or_default()),
+        ) {
             return Err(format!(
                 "E_COLLECTION_INPUT: supplied executable pin differs: {}",
                 input.unit
@@ -664,11 +821,7 @@ fn collect_reports(
                 ));
             }
         }
-        for finding in report["findings"].as_array().ok_or("unit findings")? {
-            if finding["level"] == "warning" {
-                warnings.push(json!({"unit":input.unit,"finding":finding}));
-            }
-        }
+        append_unit_warnings(&mut warnings, &input.unit, &report)?;
         let status = report["status"].as_str().unwrap_or("");
         if report["schema_version"] != 1
             || report["scope"] != "configured-judges"
@@ -720,16 +873,11 @@ fn collect_reports(
             }
             Err(e) => return Err(e.to_string()),
         }
-        for (id, observation) in unit_tools(&report)?
-            .as_object()
-            .ok_or("unit tool bindings")?
-        {
-            if let Some(previous) = tools.insert(id.clone(), observation.clone()) {
-                if previous != *observation {
-                    return Err("E_COLLECTION_INPUT: conflicting original tool observations".into());
-                }
-            }
-        }
+        merge_unit_tools(
+            &mut tools,
+            &report,
+            "E_COLLECTION_INPUT: conflicting original tool observations",
+        )?;
         reports.push(serde_json::json!({
             "unit": input.unit,
             "path": input.path,
@@ -743,7 +891,7 @@ fn collect_reports(
             "artifacts": input.artifacts,
         }));
     }
-    if required.iter().any(|unit| !seen.contains(unit)) {
+    if !verified_state::required_units_present(&required, &seen) {
         return Err("E_COLLECTION_INPUT: missing required unit report".into());
     }
     let selected_ids: Vec<_> = selected.iter().cloned().collect();
@@ -837,11 +985,22 @@ fn validate_unit_report(
     if report["schema_version"] != 1
         || report["scope"] != "configured-judges"
         || report["execution_scope"] != json!({"kind":"unit","unit":unit})
-        || report["base"] != req.base.commit
-        || report["candidate"] != req.candidate.commit
-        || report["candidate_tree"] != req.candidate.tree
-        || report["registry_digest"] != req.registries.digest
-        || report["context_digest"] != req.context.sha256
+        || !report_identity(
+            [
+                report["base"].as_str(),
+                report["candidate"].as_str(),
+                report["candidate_tree"].as_str(),
+                report["registry_digest"].as_str(),
+                report["context_digest"].as_str(),
+            ],
+            UnitIdentity {
+                base: &req.base.commit,
+                candidate: &req.candidate.commit,
+                tree: &req.candidate.tree,
+                registry: &req.registries.digest,
+                context: &req.context.sha256,
+            },
+        )
         || report["delta"] != json!(req.delta)
         || report["environment"] != req.observations["environment"]
         || report["base_snapshot"] != json!(top_request.base.root)
@@ -1086,13 +1245,17 @@ fn validate_unit_report(
     }
     let results: Results = serde_json::from_value(original_tests.clone())
         .map_err(|e| format!("E_COLLECTION_INPUT: unit results: {e}"))?;
-    if results.plan != route_plan.identity
-        || results.selected != owned.iter().cloned().collect::<Vec<_>>()
-        || results.scope != Some(format!("unit:{unit}"))
-        || results.completion.is_some()
-        || results.blocked.len() > 0
+    if !unit_plan_receipt(
+        &results.plan,
+        &route_plan.identity,
+        results.scope.as_deref(),
+        unit,
+        results.completion.is_some(),
+        results.blocked.len(),
+        results.executed.len(),
+        route_plan.operations.len(),
+    ) || results.selected != owned.iter().cloned().collect::<Vec<_>>()
         || !verified_state::unit_test_results_complete(&owned, &results.tests)
-        || results.executed.len() != route_plan.operations.len()
     {
         return Err(format!(
             "E_COLLECTION_INPUT: unit contribution is incomplete: {unit}"
@@ -1127,21 +1290,18 @@ fn validate_unit_report(
         return Err("E_COLLECTION_INPUT: routes receipt plan differs".into());
     }
     for operation in &route_plan.operations {
-        let rows: Vec<_> = results
-            .executed
-            .iter()
-            .filter(|row| row.operation == operation.method.operation)
-            .collect();
-        if rows.len() != 1
-            || rows[0].status != "passed"
-            || rows[0].error.is_some()
-            || checked["operations"].get(&operation.method.operation) != Some(&Value::Null)
-            || rows[0].receipt.as_ref().is_none_or(|r| {
-                reader
-                    .call::<()>(json!({"operation":"check-process","process":r.process}))
-                    .is_err()
-            })
-        {
+        let receipt = verified_state::operation_receipt(
+            &results.executed,
+            &operation.method.operation,
+            checked["operations"]
+                .get(&operation.method.operation)
+                .map(Value::is_null),
+        );
+        if receipt.is_none_or(|r| {
+            reader
+                .call::<()>(json!({"operation":"check-process","process":r.process}))
+                .is_err()
+        }) {
             return Err(format!(
                 "E_COLLECTION_INPUT: receipt differs: {unit}/{}",
                 operation.method.operation
@@ -1325,16 +1485,13 @@ fn validate_declared_tools(
         return Err("E_COLLECTION_INPUT: original tool set".into());
     }
     for (id, tool) in &plan.tools {
-        let declarations: Vec<_> = r.config()["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["id"] == *id)
-            .collect();
-        if declarations.len() != 1 {
-            return Err("E_COLLECTION_INPUT: tool declaration".into());
-        }
-        let d = declarations[0];
+        let d = pair_checks::registered_row(
+            r.config()["tools"].as_array().unwrap(),
+            &["id"],
+            &[id],
+            true,
+        )
+        .ok_or("E_COLLECTION_INPUT: tool declaration")?;
         let program = d["program"].as_str().ok_or("tool program")?;
         let argv: Vec<String> =
             serde_json::from_value(d["version_argv"].clone()).map_err(|e| e.to_string())?;
@@ -1349,10 +1506,22 @@ fn validate_declared_tools(
         {
             return Err("E_COLLECTION_INPUT: original declared tool path".into());
         }
-        let input = r.config()["environment"]["inputs"].as_array().unwrap().iter().any(|i| {
-            plan.root.join(i["location"].as_str().unwrap()) == tool.path && i["sha256"] == tool.sha256
-                && effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]["sha256"] == tool.sha256
-        });
+        let input = r.config()["environment"]["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| {
+                tool_input(
+                    plan.root.join(i["location"].as_str().unwrap()) == tool.path,
+                    i["sha256"].as_str(),
+                    || {
+                        effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]
+                                ["sha256"]
+                                .as_str()
+                    },
+                    &tool.sha256,
+                )
+            });
         let registered = tool
             .path
             .strip_prefix(&plan.root)
@@ -1382,7 +1551,7 @@ fn validate_declared_tools(
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
-fn unit_tools(report: &Value) -> Result<Value, String> {
+fn unit_tools(report: &Value) -> Result<serde_json::Map<String, Value>, String> {
     let route = report["judges"]
         .as_array()
         .ok_or("judges")?
@@ -1401,7 +1570,48 @@ fn unit_tools(report: &Value) -> Result<Value, String> {
             .unwrap_or_else(|_| format!("external:{}", t.path.display()));
         tools.insert(id.clone(),json!({"program":t.program,"path":path,"sha256":t.sha256,"version_argv":&t.version.argv[1..],"version_stdout_sha256":t.version.stdout_sha256,"version_stderr_sha256":t.version.stderr_sha256}));
     }
-    Ok(Value::Object(tools))
+    Ok(tools)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn merge_unit_tools(
+    tools: &mut serde_json::Map<String, Value>,
+    report: &Value,
+    conflict: &str,
+) -> Result<(), String> {
+    for (id, observation) in unit_tools(report)? {
+        let previous_matches = tools.get(&id).map(|previous| previous == &observation);
+        if !verified_state::consistent_observation(previous_matches) {
+            return Err(conflict.into());
+        }
+        tools.insert(id, observation);
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn append_unit_warnings(
+    warnings: &mut Vec<Value>,
+    unit: &str,
+    report: &Value,
+) -> Result<(), String> {
+    for finding in report["findings"].as_array().ok_or("unit findings")? {
+        if has_text(finding["level"].as_str(), "warning") {
+            warnings.push(json!({"unit":unit,"finding":finding}));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn transport_within_bound(
+    reader: &mut runtime_session::Session,
+    report: &Value,
+    metadata_bytes: usize,
+    limit: u64,
+) -> Result<bool, String> {
+    let bytes = reader.call(json!({"operation":"report-transport-bytes","report":report,"metadata_bytes":metadata_bytes}))?;
+    Ok(verified_state::within_collection_bound(bytes, limit))
 }
 /// Revalidate the original source closure for every complete consumer, without historical execution.
 #[cfg(not(verus_keep_ghost))]
@@ -1448,16 +1658,16 @@ fn verify_completion(
         .as_u64()
         .ok_or("manifest bound")?;
     let manifest_bytes = report_bytes(originals, &completion.source, artifacts, manifest_bound)?;
-    if manifest_bytes.len() as u64 > manifest_bound
-        || wire::sha256(&manifest_bytes) != completion.source_sha256
+    if !verified_state::within_collection_bound(manifest_bytes.len() as u64, manifest_bound)
+        || !has_text(
+            Some(&wire::sha256(&manifest_bytes)),
+            &completion.source_sha256,
+        )
     {
         return Err("E_COLLECTION_INPUT: completed manifest bytes/bound differ".into());
     }
     let manifest: wire::FullManifest = reader.decode(&manifest_bytes)?;
-    if !matches!(
-        manifest.schema.as_str(),
-        "chrono-full-collection/v1" | "chrono-ci-collection/v1"
-    ) {
+    if !collection_manifest(&manifest.schema) {
         return Err("E_COLLECTION_INPUT: completed manifest schema differs".into());
     }
     if manifest.reports.len() != completion.reports.len()
@@ -1465,7 +1675,16 @@ fn verify_completion(
             .reports
             .iter()
             .zip(&completion.reports)
-            .any(|(a, b)| b["unit"] != a.unit || b["path"] != a.path || b["sha256"] != a.sha256)
+            .any(|(a, b)| {
+                !source_bound(
+                    b["unit"].as_str(),
+                    b["path"].as_str(),
+                    b["sha256"].as_str(),
+                    &a.unit,
+                    &a.path,
+                    &a.sha256,
+                )
+            })
     {
         return Err("E_COLLECTION_INPUT: completion manifest sources differ".into());
     }
@@ -1474,12 +1693,12 @@ fn verify_completion(
         .iter()
         .zip(&completion.reports)
         .any(|(a, b)| {
-            a.runner_sha256
-                .as_deref()
-                .is_some_and(|pin| pin != req.runner.sha256)
-                || a.judge_sha256
-                    .as_deref()
-                    .is_some_and(|pin| Some(pin) != b["judge_sha256"].as_str())
+            !executable_pins(
+                a.runner_sha256.as_deref(),
+                a.judge_sha256.as_deref(),
+                &req.runner.sha256,
+                b["judge_sha256"].as_str(),
+            )
         })
     {
         return Err("E_COLLECTION_INPUT: completed manifest executable pin differs".into());
@@ -1488,30 +1707,30 @@ fn verify_completion(
         .as_u64()
         .ok_or("report limit")?;
     for source in &completion.reports {
-        let unit = source["unit"].as_str().ok_or("unit")?;
+        let unit = source["unit"].as_str().ok_or("unit")?.to_owned();
         let address = source["retained_path"]
             .as_str()
             .ok_or("original source address")?;
-        if !units.contains_key(unit)
-            || !seen.insert(unit.to_owned())
-            || source["path"]
-                != originals.call::<String>(json!({"operation":"resolve-original","original":{"path":units[unit].report_path,"sha256":source["sha256"].as_str().ok_or("source digest")?},"transport":source["artifacts"]}))?
-        {
+        if !verified_state::admit_report_unit(&mut seen, &unit, units.contains_key(&unit), true)
+            || !has_text(source["path"].as_str(), &originals.call::<String>(
+                json!({"operation":"resolve-original","original":{"path":units[&unit].report_path,"sha256":source["sha256"].as_str().ok_or("source digest")?},"transport":source["artifacts"]}))?) {
             return Err("E_COLLECTION_INPUT: completion source set".into());
         }
         let bytes = report_bytes(originals, address, artifacts, limit)?;
-        if bytes.len() as u64 > limit
-            || source["sha256"] != wire::sha256(&bytes)
-            || address
-                != format!(
+        if !verified_state::within_collection_bound(bytes.len() as u64, limit)
+            || !has_text(source["sha256"].as_str(), &wire::sha256(&bytes))
+            || !has_text(
+                Some(address),
+                &format!(
                     ".chrono-harness/state/import-{}.json",
                     source["sha256"].as_str().ok_or("original digest")?
-                )
+                ),
+            )
         {
             return Err("E_COLLECTION_INPUT: original source bytes/address".into());
         }
         let report = reader.decode::<Value>(&bytes)?;
-        if reader.call::<u64>(json!({"operation":"report-transport-bytes", "report":report,"metadata_bytes": bytes.len()}))? > limit {
+        if !transport_within_bound(&mut reader, &report, bytes.len(), limit)? {
             return Err("original report metadata and streams exceed registered bound".into());
         }
         if source["runner_sha256"] != req.runner.sha256
@@ -1521,11 +1740,7 @@ fn verify_completion(
         {
             return Err("E_COLLECTION_INPUT: completion source projection differs".into());
         }
-        for finding in report["findings"].as_array().ok_or("unit findings")? {
-            if finding["level"] == "warning" {
-                warnings.push(json!({"unit":unit,"finding":finding}));
-            }
-        }
+        append_unit_warnings(&mut warnings, &unit, &report)?;
         let resolved: Value = originals.call(json!({"operation":"resolve-map","artifacts":source.get("retained_artifacts").unwrap_or(&json!({})),"closure":artifacts}))?;
         let verified = validate_unit_report(
             originals,
@@ -1535,7 +1750,7 @@ fn verify_completion(
             &units,
             &selected,
             &required,
-            unit,
+            &unit,
             &report,
             plan,
             effective,
@@ -1553,19 +1768,12 @@ fn verify_completion(
                 &mut removal_sources,
                 &test,
                 &replacement,
-                unit,
+                &unit,
             ) {
                 return Err("removal source conflict".into());
             }
         }
-        for (id, t) in unit_tools(&report)?.as_object().unwrap() {
-            if tools
-                .insert(id.clone(), t.clone())
-                .is_some_and(|previous| previous != *t)
-            {
-                return Err("original tool conflict".into());
-            }
-        }
+        merge_unit_tools(&mut tools, &report, "original tool conflict")?;
     }
     let requests = r.retirements.as_ref().map_err(Clone::clone)?;
     for retired in req.impact["retired_tests"]
@@ -1588,23 +1796,27 @@ fn verify_completion(
     }
     let selected_ids: Vec<_> = selected.into_iter().collect();
     check_selected_coverage(&selected_ids, &tests)?;
-    if completion.schema != "chrono-collected-completion/v1"
-        || completion.status != "passed"
-        || results.scope.as_deref() != Some("collect")
-        || results.plan != plan.identity
-        || !results.executed.is_empty()
-        || !results.blocked.is_empty()
-        || results.selected != selected_ids
-        || results.removed != removed
-        || completion.warnings != warnings
-        || completion.test_sources != test_sources
-        || completion.removal_sources != removal_sources
-        || required.iter().any(|unit| !seen.contains(unit))
-        || completion.required_units != required
-        || completion.global_selected != selected_ids
-        || results.tests != tests
-        || completion.tools != Value::Object(tools)
-    {
+    if !completed_originals(
+        &completion.schema,
+        &completion.status,
+        results.scope.as_deref(),
+        &results.plan,
+        &plan.identity,
+        results.executed.len(),
+        results.blocked.len(),
+        CompletionProjection {
+            selected: results.selected == selected_ids,
+            removed: results.removed == removed,
+            warnings: completion.warnings == warnings,
+            test_sources: completion.test_sources == test_sources,
+            removal_sources: completion.removal_sources == removal_sources,
+            required_units_present: verified_state::required_units_present(&required, &seen),
+            required_units: completion.required_units == required,
+            global_selected: completion.global_selected == selected_ids,
+            tests: results.tests == tests,
+            tools: completion.tools == Value::Object(tools),
+        },
+    ) {
         return Err("E_COLLECTION_INPUT: completed original coverage/tools differ".into());
     }
     reader.close()?;
@@ -1650,9 +1862,7 @@ pub fn host_runner(root: &Path) -> Result<std::path::PathBuf, String> {
     let config = registration::host_config(root)?;
     crate::wire::resolve_program(
         root,
-        config["runner"]["path"]
-            .as_str()
-            .unwrap_or("chrono-harness"),
+        runner_program(config["runner"]["path"].as_str()),
         None,
     )
 }
@@ -1690,37 +1900,24 @@ pub fn evaluate_original(
 #[cfg(not(verus_keep_ghost))]
 pub fn judge(req: &Request) -> Response {
     let mut response = req.response(Status::Pass);
-    let mut observations = registration::Observations::default();
-    let result = git_reader::Reader::open(req).and_then(|mut reader| {
-        let evaluation = evaluate(req, &mut response, &mut reader, &mut observations);
-        let facts = if reader.bound {
-            observations.finish(&mut reader).map(Some)
-        } else {
-            Ok(None)
-        };
-        let closed = reader.close();
-        if let Some(facts) = facts? {
-            response.outputs.insert("git_facts".into(), facts);
-        }
-        evaluation.and(closed)
-    });
-    match result {
-        Ok(()) => {}
-        Err(message) => {
-            wire::append_finding(
-                &mut response.status,
-                &mut response.findings,
-                Status::Fail,
-                Finding {
-                    code: message.split(':').next().unwrap_or("E_PROJECTS").into(),
-                    level: "error".into(),
-                    message,
-                    delta_refs: vec!["/request".into()],
-                    causes: vec![],
-                },
-            );
-        }
+    let (facts, result) = verified_state::with_judge_reader(
+        git_reader::Reader::open(req),
+        |mut reader| {
+            let mut observations = registration::Observations::default();
+            let result = evaluate(req, &mut response, &mut reader, &mut observations);
+            let bound = reader.bound;
+            (reader, observations, bound, result)
+        },
+        |mut reader, observations| {
+            let facts = observations.finish(&mut reader);
+            (reader, facts)
+        },
+        git_reader::Reader::close,
+    );
+    if let Some(facts) = facts {
+        response.outputs.insert("git_facts".into(), facts);
     }
+    wire::record_judge_result(result, &mut response.status, &mut response.findings);
     response
 }
 /// Check only helper operations explicitly assigned assertion responsibility for a selected test.
@@ -1736,21 +1933,27 @@ pub(crate) fn assertion_helpers(
         let members = projects[collection]
             .as_array()
             .ok_or("projects collection missing")?;
+        let columns = pair_checks::Columns {
+            rows: members,
+            names: &["id", "language"],
+        };
         for dedicated in members {
             let Some(helpers) = dedicated["assertion_helpers"].as_object() else {
                 continue;
             };
-            let Some(production) = members
-                .iter()
-                .find(|row| row["id"] == dedicated["tests_for"])
-            else {
-                return Err("E_TEST_PAIR: assertion helper has no production unit".into());
-            };
-            let implementation = production["language"]
-                .as_str()
-                .ok_or("production language missing")?;
+            let (production, implementation) =
+                pair_checks::assertion_production(&columns, dedicated["tests_for"].as_str())
+                    .map_err(|error| match error {
+                        pair_checks::AssertionProductionError::MissingProduction => {
+                            "E_TEST_PAIR: assertion helper has no production unit"
+                        }
+                        pair_checks::AssertionProductionError::MissingLanguage => {
+                            "production language missing"
+                        }
+                    })?;
+            let production = &members[production];
             for (test, operations) in helpers {
-                let Some(selected) = plan.selected.get(test) else {
+                let Some(selected) = selected_assertion_plan(&plan.selected, test) else {
                     continue;
                 };
                 for operation in operations
@@ -1760,43 +1963,41 @@ pub(crate) fn assertion_helpers(
                     let name = operation
                         .as_str()
                         .ok_or("assertion helper operation required")?;
-                    if !selected.operations.iter().any(|id| id == name) {
+                    if first_named_operation(&selected.operations, name, String::as_str).is_none() {
                         return Err(format!(
                             "E_TEST_BINDING: {test} assertion helper {name} is absent from its registered execution plan"
                         ));
                     }
-                    let actual = results
-                        .executed
-                        .iter()
-                        .find(|entry| entry.operation == name)
-                        .and_then(|entry| entry.receipt.as_ref());
-                    let Some(receipt) = actual else {
-                        if results
-                            .tests
-                            .get(test)
-                            .is_some_and(|status| status == "passed")
-                        {
-                            return Err(format!(
-                                "E_EXECUTION: {test} assertion helper {name} has no receipt"
-                            ));
-                        }
+                    let actual = first_named_operation(&results.executed, name, |entry| {
+                        entry.operation.as_str()
+                    })
+                    .and_then(|i| results.executed[i].receipt.as_ref());
+                    let status = results.tests.get(test).map(String::as_str);
+                    let Some(receipt) = assertion_receipt(actual, status).map_err(|()| {
+                        format!("E_EXECUTION: {test} assertion helper {name} has no receipt")
+                    })?
+                    else {
                         continue;
                     };
-                    let method = &plan
-                        .operations
-                        .iter()
-                        .find(|op| op.method.operation == name)
-                        .ok_or("E_EXECUTION: assertion helper method missing")?
-                        .method;
-                    if receipt.operation != name
-                        || receipt.plan != plan.identity
-                        || receipt.method != crate::wire::digest(method)?
-                    {
+                    let method_index = first_named_operation(&plan.operations, name, |op| {
+                        op.method.operation.as_str()
+                    })
+                    .ok_or("E_EXECUTION: assertion helper method missing")?;
+                    let method = &plan.operations[method_index].method;
+                    if !assertion_receipt_matches(
+                        &receipt.operation,
+                        name,
+                        &receipt.plan,
+                        &plan.identity,
+                        &receipt.method,
+                        || crate::wire::digest(method),
+                    )? {
                         return Err(format!(
                             "E_EXECUTION: {test} assertion helper {name} receipt differs from its method"
                         ));
                     }
-                    let producer = format!("{prefix}:{}", production["id"].as_str().unwrap());
+                    let producer =
+                        pair_checks::owner_key(prefix, production["id"].as_str().unwrap());
                     let language = pair_checks::assertion_language(
                         projects,
                         &producer,
@@ -1919,9 +2120,7 @@ fn evaluate(
     if let Some(wire::Scope::Unit { unit }) = &req.scope {
         results.scope = Some(format!("unit:{unit}"));
     }
-    if results.has_errors() {
-        response.status = Status::Error;
-    }
+    wire::execution_status(&mut response.status, results.has_errors());
     let requests = r.retirements.as_ref().map_err(Clone::clone)?;
     let deferred = r.downstream;
     for removed in &impact.retired_tests {
@@ -1969,9 +2168,7 @@ fn evaluate(
     snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
     r.evidence(&req.candidate.root, req, json!({"mode":"live"}))
         .map_err(|e| format!("E_EVIDENCE_UNRESOLVED: post-execution {e}"))?;
-    if !results.passed() {
-        return Err("E_EXECUTION: selected operations/tests failed or blocked".into());
-    }
+    wire::execution_outcome(results.passed())?;
     response.outputs.insert("execution_boundary".into(),json!({"input_completeness_proven":false,"retirement_certification":"unresolved: workflow-owned"}));
     Ok(())
 }

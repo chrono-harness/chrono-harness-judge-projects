@@ -556,7 +556,16 @@
           "kind": "test-execution",
           "to": "test:judge-projects-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
+          }
+        ]
+      }
     },
     {
       "path": "crates/judge-projects-tests/Cargo.lock",
@@ -637,6 +646,27 @@
     },
     {
       "path": "crates/judge-projects-tests/tests/impact_summary.rs",
+      "owner": "judge-projects-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-projects-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-projects-tests/tests/verified_state.rs",
+            "operation": "verify.project-state-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/judge-projects-tests/tests/judge_response.rs",
       "owner": "judge-projects-tests",
       "surface": "test",
       "cost": "unmeasured",
@@ -1059,6 +1089,10 @@
           {
             "path": "crates/judge-projects-tests/tests/verified_state.rs",
             "operation": "verify.project-state-tests"
+          },
+          {
+            "path": "crates/judge-projects-tests/tests/verified_languages.rs",
+            "operation": "verify.project-languages-tests"
           }
         ]
       }
@@ -1228,6 +1262,14 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/judge-projects/src/verified_state.rs",
+            "operation": "verify.project-state"
+          },
+          {
+            "path": "crates/judge-projects-tests/tests/verified_state.rs",
+            "operation": "verify.project-state-tests"
+          },
+          {
             "path": "crates/judge-projects/src/verified_languages.rs",
             "operation": "verify.project-languages"
           },
@@ -1330,7 +1372,11 @@
           "kind": "test-execution",
           "to": "test:judge-projects-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     }
   ],
   "project_edges": [],

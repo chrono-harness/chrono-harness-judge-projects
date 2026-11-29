@@ -5,16 +5,139 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::pair_checks;
+#[cfg(not(verus_keep_ghost))]
+use crate::pair_checks;
+
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
+pub enum Status {
+    Pass,
+    Warn,
+    Fail,
+    Error,
+}
+
+pub open spec fn severity(status: Status) -> nat {
+    match status { Status::Pass => 0, Status::Warn => 1, Status::Fail => 2, Status::Error => 3 }
+}
+
+fn severity_rank(status: &Status) -> (rank: u8)
+    ensures rank as nat == severity(*status),
+{
+    match status { Status::Pass => 0, Status::Warn => 1, Status::Fail => 2, Status::Error => 3 }
+}
+
+pub fn append_finding<F>(status: &mut Status, findings: &mut Vec<F>, level: Status, finding: F)
+    ensures
+        *final(status) == if severity(level) > severity(*old(status)) { level } else { *old(status) },
+        final(findings)@ == old(findings)@.push(finding),
+{
+    if severity_rank(&level) > severity_rank(status) {
+        *status = level;
+    }
+    findings.push(finding);
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct Finding {
+    pub code: String,
+    pub level: String,
+    pub message: String,
+    pub delta_refs: Vec<String>,
+    pub causes: Vec<String>,
+}
+
+pub(crate) fn response_identity<'a>(request: &'a str, judge: &'a str)
+    -> (out: (&'static str, &'a str, &'a str))
+    ensures out.0@ == "chrono-judge/v1"@ && out.1 == request && out.2 == judge,
+{
+    ("chrono-judge/v1", request, judge)
+}
+
+pub open spec fn has_finding_code(message: Seq<char>, code: Seq<char>) -> bool {
+    if exists|i: int| pair_checks::first_separator(message, i) {
+        pair_checks::first_separator(message, code.len() as int)
+            && code == message.take(code.len() as int)
+    } else { code == message }
+}
+
+fn finding_code(message: &str) -> (code: &str)
+    ensures has_finding_code(message@, code@),
+{
+    match pair_checks::split_first_colon(message) {
+        Some((code, _)) => {
+            assert(code@ =~= message@.take(code@.len() as int));
+            code
+        }
+        None => message,
+    }
+}
+
+pub fn record_judge_result(
+    result: Result<(), String>, status: &mut Status, findings: &mut Vec<Finding>,
+)
+    ensures match result {
+        Ok(()) => *final(status) == *old(status) && final(findings)@ == old(findings)@,
+        Err(message) => {
+            &&& *final(status) == if *old(status) == Status::Error { Status::Error } else { Status::Fail }
+            &&& final(findings)@.len() == old(findings)@.len() + 1
+            &&& final(findings)@.drop_last() == old(findings)@
+            &&& {
+                let finding = final(findings)@.last();
+                &&& finding.message == message
+                &&& has_finding_code(message@, finding.code@)
+                &&& finding.level@ == "error"@
+                &&& finding.delta_refs@.len() == 1
+                &&& finding.delta_refs@[0]@ == "/request"@
+                &&& finding.causes@.len() == 0
+            }
+        },
+    },
+{
+    if let Err(message) = result {
+        let code = finding_code(message.as_str()).to_string();
+        let finding = Finding {
+            code,
+            level: "error".to_string(),
+            message,
+            delta_refs: vec!["/request".to_string()],
+            causes: Vec::new(),
+        };
+        append_finding(status, findings, Status::Fail, finding);
+    }
+}
+
+pub fn execution_status(status: &mut Status, has_errors: bool)
+    ensures *final(status) == if has_errors { Status::Error } else { *old(status) },
+{
+    if has_errors {
+        *status = Status::Error;
+    }
+}
+
+pub fn execution_outcome(passed: bool) -> (out: Result<(), String>)
+    ensures if passed { out.is_ok() } else {
+        out matches Err(error) && error@ == "E_EXECUTION: selected operations/tests failed or blocked"@
+    },
+{
+    if passed { Ok(()) } else {
+        Err("E_EXECUTION: selected operations/tests failed or blocked".to_string())
+    }
+}
 
 /// Each step consumes one complete Unix path component supplied by std::path.
 pub trait Components<'a> {
     spec fn rest(&self) -> Seq<Seq<u8>>;
     fn next_component(&mut self) -> (next: Option<&'a [u8]>)
         ensures match next {
-            None => old(self).rest().len() == 0 && self.rest().len() == 0,
+            None => old(self).rest().len() == 0 && final(self).rest().len() == 0,
             Some(bytes) => old(self).rest().len() > 0 && bytes@ == old(self).rest()[0]
-                && self.rest() == old(self).rest().skip(1),
+                && final(self).rest() == old(self).rest().skip(1),
         };
 }
 
@@ -111,26 +234,6 @@ pub fn is_digest(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Pass,
-    Warn,
-    Fail,
-    Error,
-}
-
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Finding {
-    pub code: String,
-    pub level: String,
-    pub message: String,
-    pub delta_refs: Vec<String>,
-    pub causes: Vec<String>,
-}
-#[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evidence {
@@ -149,18 +252,6 @@ pub struct Response {
     pub findings: Vec<Finding>,
     pub evidence: Vec<Evidence>,
     pub outputs: BTreeMap<String, Value>,
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn append_finding(
-    status: &mut Status,
-    findings: &mut Vec<Finding>,
-    severity: Status,
-    finding: Finding,
-) {
-    if severity > *status {
-        *status = severity;
-    }
-    findings.push(finding);
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Debug, Serialize, Deserialize)]
@@ -292,10 +383,11 @@ impl Request {
         reader.close()
     }
     pub fn response(&self, status: Status) -> Response {
+        let (protocol, request_id, judge_id) = response_identity(&self.request_id, &self.judge_id);
         Response {
-            protocol: "chrono-judge/v1".into(),
-            request_id: self.request_id.clone(),
-            judge_id: self.judge_id.clone(),
+            protocol: protocol.into(),
+            request_id: request_id.into(),
+            judge_id: judge_id.into(),
             status,
             findings: Vec::new(),
             evidence: Vec::new(),
