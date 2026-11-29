@@ -1938,19 +1938,25 @@ pub(crate) fn assertion_helpers(
         let members = projects[collection]
             .as_array()
             .ok_or("projects collection missing")?;
+        let columns = pair_checks::Columns {
+            rows: members,
+            names: &["id", "language"],
+        };
         for dedicated in members {
             let Some(helpers) = dedicated["assertion_helpers"].as_object() else {
                 continue;
             };
-            let Some(production) = members
-                .iter()
-                .find(|row| row["id"] == dedicated["tests_for"])
-            else {
-                return Err("E_TEST_PAIR: assertion helper has no production unit".into());
-            };
-            let implementation = production["language"]
-                .as_str()
-                .ok_or("production language missing")?;
+            let (production, implementation) =
+                pair_checks::assertion_production(&columns, dedicated["tests_for"].as_str())
+                    .map_err(|error| match error {
+                        pair_checks::AssertionProductionError::MissingProduction => {
+                            "E_TEST_PAIR: assertion helper has no production unit"
+                        }
+                        pair_checks::AssertionProductionError::MissingLanguage => {
+                            "production language missing"
+                        }
+                    })?;
+            let production = &members[production];
             for (test, operations) in helpers {
                 let Some(selected) = selected_assertion_plan(&plan.selected, test) else {
                     continue;
@@ -1995,7 +2001,8 @@ pub(crate) fn assertion_helpers(
                             "E_EXECUTION: {test} assertion helper {name} receipt differs from its method"
                         ));
                     }
-                    let producer = format!("{prefix}:{}", production["id"].as_str().unwrap());
+                    let producer =
+                        pair_checks::owner_key(prefix, production["id"].as_str().unwrap());
                     let language = pair_checks::assertion_language(
                         projects,
                         &producer,
