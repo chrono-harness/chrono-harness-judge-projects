@@ -42,3 +42,5 @@ GitHub Actions 的单元原件保留 1 天。汇总归档随 GitHub 仓库设置
 full 运行从已核对的操作方法取得所有者及其语言，从原进程取得实际参数和回执身份。语言冲突返回 `E_TEST_LANGUAGE`。Shell 生产单元可使用 Python 测试。单元原件在汇总时再次核对定位到该测试和操作的证据。未登记断言职责的后代，其语言仍未知。
 
 执行器可读取 routes v2 计划中的完整 u64 超时。超过 9007199254740991 的超时在计划和操作回执中以十进制字符串传输，安全范围内继续使用 JSON 整数。原生运行和进程原件发布按实际的数值上限执行；重放原件时，使用绑定的计划身份验证回执。
+
+新功能或公开行为变化在实现 PR 中同步更新对应条款及验收依据。可按稳定 ID 查阅依赖及已登记的版本记录。[本产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
