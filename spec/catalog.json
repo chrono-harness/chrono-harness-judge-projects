@@ -313,7 +313,27 @@
       ],
       "details": "固定 Verus 修订、编译器及宏版本、完整参数、依赖、证据来源和文件角色。受治理源码须有非空根、唯一登记的验证操作及消费身份，按实际编译输入与原库核对。以 --no-cheating、--no-external-by-default 等登记参数和显式外部接口假设约束验证；external_body 声明不能自行证明其内部行为。独立预期覆盖成功、拒绝和边界。启用 require_new_file_classification 时检查新增文件。跨路径移动需用固定项目身份维持 program/specification 义务；旧路径离开图不能用来撤销真实调用的验证义务。",
       "requires": []
+    },
+    {
+      "id": "judge-projects/linux-arm64-release",
+      "title": "原生 Linux ARM64 发行",
+      "requires": [],
+      "text": "每个版本在 Linux ARM64 编译并执行原生发行检查。发行资产 chrono-judge-projects-linux-aarch64 的 SHA-256 载于同一版 SHA256SUMS。",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125"
+      ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "judge-projects/linux-arm64-release",
+      "tag": "v0.1.15",
+      "change": "added",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/actions/runs/46472579590"
+      ]
+    }
+  ]
 }
