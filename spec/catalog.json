@@ -317,7 +317,26 @@
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
         "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
       ]
+    },
+    {
+      "id": "judge-projects/linux-arm64-release",
+      "title": "原生 Linux ARM64 发行",
+      "requires": [],
+      "text": "每个版本在 Linux ARM64 编译并执行原生发行检查。发行资产 chrono-judge-projects-linux-aarch64 的 SHA-256 载于同一版 SHA256SUMS。",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125"
+      ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "judge-projects/linux-arm64-release",
+      "tag": "v0.1.15",
+      "change": "added",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125"
+      ]
+    }
+  ]
 }
