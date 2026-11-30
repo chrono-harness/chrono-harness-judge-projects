@@ -61,6 +61,10 @@ jobs:
             --rev 93afb9c94188f272d8bbf3a888a3c9ce24487435 chrono-harness
           cargo install --locked --root "$prefix" --git https://github.com/chrono-harness/chrono-harness-judge-registration.git \
             --rev 6aaa44197f152b6a8d3a8012a450548b211b3572 chrono-judge-registration
+          mkdir -p .chrono-harness/bin
+          for tool in chrono-harness chrono-judge-registration; do
+            ln -s "$prefix/bin/$tool" ".chrono-harness/bin/$tool"
+          done
           echo "$prefix/bin" >> "$GITHUB_PATH"
       - name: Build and exercise the release binary
         shell: bash
