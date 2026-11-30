@@ -1,129 +1,16 @@
 {
-  "schema": 1,
+  "schema": 2,
   "repository": "chrono-harness/chrono-harness-judge-projects",
   "requirements": [
     {
-      "id": "judge-projects/section-2-1",
-      "title": "2.1 形式化真源与实现对应",
-      "requires": [],
-      "text": "### 2.1 形式化真源与实现对应\n\nchrono-harness 的所有 SPEC、仓内决策和状态逻辑，以第 2.1.1 节要求的同源 Verus 定义与证明为规范性权威。通用数学背景优先引用 trureturing 按数学主题维护的固定结果；引用的模型命题须在本仓通过 Verus 对应实际输入、规范谓词和生产调用，不能由外部数学证明替代本仓证明。不建立独立 chrono-harness-trureturing 库，不为本产品新增仅包装已有定理的数学声明。\nchrono-harness 保留同源 Verus 规范与 Rust 可执行实现、登记格式、实际操作合同、回归用例，以及 SPEC 子句到证明根和实际消费者的对应说明。数学参考与产品独立构建；宿主使用 harness 二进制不因此需要 Lean、trureturing checkout 或特定宿主语言／目录结构。\n\n通用数学参考确需演进时，使用 trureturing 的独立 worktree 与 PR 交付，遵循该库现役数学准入、编译及验证规范；本仓的规格与实现证明仍使用 Verus。对应说明须固定所引用修订和声明，列明对象、参数、假设、结论与实际消费者；已找到、已编译、已证明参考模型、已通过本仓 Verus 证明、已验收实际调用是不同状态。未完成部分如实保留，不以引用或 CI 绿色冒领全部形式化。\n\n形式模型与反例可以推动 SPEC 演进：发现缺失前提、错误推论或实现不符时，分别修订适用的模型、产品合同或实现，并验证受影响义务。不得为匹配当前实现而静默缩小用户目标或改写旧结论的适用范围。Lean 核验只证明其参考模型中的形式陈述，不授予仓内函数额外外部假设；本仓仍须完成 Verus 证明及实际调用验收。完整依赖登记、局部性与确定性等现实前提也不能由图闭包或一次通过自动取得。\n\n",
-      "origin": [
-        148,
-        156
-      ]
-    },
-    {
-      "id": "judge-projects/section-2-1-1",
-      "title": "2.1.1 Verus 规范性权威与实际调用",
-      "requires": [],
-      "text": "### 2.1.1 Verus 规范性权威与实际调用\n\n所有 SPEC、仓内决策和状态逻辑必须使用同一份 Verus 源码定义并完成证明；只允许明确列出的外部接口假设。新增规格、判断、状态维护及其独立边界预期必须直接使用 Verus，并在源码所有者的执行计划登记整 crate 证明，不能先增加未证明逻辑再记作迁移缺口。受影响证明与实际消费者的行为测试须由同次 DELTA 检查共同验收，汇总必须消费这些所有者的原结果；不要求每个消费 job 重复同一证明。源码、证明根、工具和参数的变化须通过显式依赖选中相应证明；消费者仍直接使用同一生产源码并保留自身测试。既有缺口和 Python 相关迁移按批推进；未完成迁移不等于已证明或免除最终义务。\n\n`chrono-harness check` 及其本地／CI 结果使用方是当前真实消费者：通过、拒绝或未知，必须能追溯到已证明的规范谓词和真实生产调用。去掉证明后，普通测试仍能运行，但无法提供本节要求的保证。这一要求覆盖字段约束、可机器检查的登记关系、DELTA／影响选择、路由与项目准入、错误分类、CI 汇总、缓存／报告／工作树状态、生成器、bootstrap 及相应测试预期。\n\n外部 IO、进程、Git、CI provider、JSON 编解码和工具链接口可以由适配器承载；接口假设须逐项登记。适配器必须把实际输入交给已证明的函数并保留其结果；适配器自身的准入、错误分类或状态判断仍属待证明逻辑，不能以实现语言或“外部脚本”为由豁免。OS、Git、Rust／Cargo、Verus／Z3 的接口假设不授予仓内函数 `external_body` 例外。\n\n沿用宿主现役工具、项目操作与 FILEMAP 登记，明确固定 Verus 版本／commit、编译器和宏版本、证明根、参数、输入、外部接口与实际使用方。每个受治理的 program／specification 文件须有非空证明根、唯一登记的 Verus invocation 和真实生产调用。默认使用 `--no-cheating`、`--no-external-by-default` 和整 crate 检查；源码根、候选摘要、编译结果、原证明报告及真实调用必须互相绑定。不得另建重复权威来源。\n\nFILEMAP 的文件可显式声明 `verification`：`role` 为 `program`、`specification` 或 `data`，并列出证明根的相对路径及登记操作。program／specification 必须至少有一个规范化根，根路径不能重复，且每个操作必须出现在现役 execution plan；data 不得列证明根。该字段由 runner 的 Verus 同源谓词解析和判定，登记层只转发结果。缺少声明的存量文件保持未知，不取得证明资格；新增或修改的受治理逻辑必须在同一 DELTA 登记声明并由真实生产调用消费。\n\n启用文件分类检查时，固定基线已登记为 `program` 或 `specification` 的路径，在候选中仍有登记行时不得改为 `data`。同源 Verus 判法用完整路径比对两端，违规返回 `E_VERUS_COVERAGE` 和原路径；整行删除仍走既有删除验收。\n\n全仓覆盖检查（coverage gate）的目标失败码为 `E_VERUS_COVERAGE`：证明缺失、未执行或与实际生产调用不符时，保持 `proposed`／`incomplete`，不能退回未证明判断后宣称已通过本节验收。只改语言声明、只编译证明根、普通测试或一次 CI 通过，都不能建立完整对应。当前已有局部证明和结果合同，全仓覆盖门仍未实现；普通 scoped 检查只证明现役登记的实际范围，不冒充全仓证明。当前实施范围见本文末尾及 [Verus 实施范围](docs/verus.md)。\n\nFILEMAP schema 2 可显式采用 `require_new_file_classification: true`，由同源 Verus 核对固定基线与候选的文件登记：新增行必须有有效 `verification` 声明，仍存在的行不得删除原有分类；未分类存量继续保持未知。固定基线已启用时，候选不得关闭或移除该字段。不能读取基线时保留原错误并失败；已确认的初始输入没有基线，启用后全部候选行视为新增。此开关选择当前已实现的机器分类检查范围，本节的全部规范义务继续适用。\n\n启用 `require_new_file_classification: true` 时，受影响文件原则上仍须显式分类。源码搬迁可以保留原分类，但必须由候选同源 Verus 同时核对固定两端：项目的原 ID 与实际根、完整文件登记、树中的存在与类型、原字节，以及引用的实际锚点和目标。搬迁须一一对应，旧路径在候选树和登记中均已消失，新路径在基线树和登记中均不存在；相同路径的原源码也按两端核对。除已核验的必要路径重绑定及宿主显式登记的同语义引用形式外，其他字节不得改变。FILEMAP schema 2 可用 `reference_syntax` 按当前文件登记两端确切包围字节及目录／项目根／仓库根基准；声明不得包含逻辑变化，目标仍须逐端核验。通用核心只证明该有界字节关系，声明的语言语义等价性由宿主政策负责，并由原使用方行为验收，不从声明本身推导任意源码的语义证明。库存门与完整受影响计划必须消费同一份程序产生的连续性结果；不能用相似度、手填通过、登记别名或路径改名替代核验。\n\n通过连续性核验的历史 unknown 仍是 unknown，不获得证明资格。混入新逻辑、引用改指、复制、来源缺失、项目或路径歧义均不能取得连续性。原 program／specification 义务沿固定项目身份追踪，不得随搬迁退化为 data 或 unknown；根声明、真实编译输入、原证明结果及生产调用绑定继续分别验收。未取得连续性的受影响 unknown 返回 `E_VERUS_COVERAGE`。分类开关与文件库存不能在调用中丢失；未采用开关的外部宿主与未受影响历史文件保持原范围。本次产品判法和宿主政策同时修正，原 DELTA、影响闭包和完整测试计划不收窄；本节最终形式化目标及全仓覆盖门的未完成状态不变。\n\n",
-      "origin": [
-        157,
-        178
-      ]
-    },
-    {
-      "id": "judge-projects/section-2-2",
-      "title": "2.2 实现与测试使用同一种语言",
-      "requires": [],
-      "text": "### 2.2 实现与测试使用同一种语言\n\n用什么语言实现，就用什么语言测试。生产单元的行为测试、断言、测试驱动及承载测试逻辑的子进程 helper 必须使用该单元的实现语言：Rust 用 Rust 测，Go 用 Go 测，TypeScript 用 TypeScript 测，Python 用 Python 测。Shell 脚本（包括 sh、bash）允许用 Python 测试。\n\n统一的是 `chrono-harness check` 治理入口；底层执行器按登记调用各单元的测试工具。本仓 Rust 测试由 `cargo test` 执行，Python 测试由 Python 执行，不通过 Cargo 或 Rust 薄包装转发。被测程序的构建独立登记；测试中的外部依赖接口由 mock 提供，不为这些 mock 安装外部依赖的编译工具链。\n\n不能把另一种语言的测试逻辑嵌入源码字符串、here-document 或解释器参数，也不能通过同语言薄包装调用另一种语言的测试来满足本条。Rust 的进程、文件描述符、资源上限等行为应由 Rust 测试及 Rust 子进程 helper 验证，不因编写方便改用 Python 或 Shell 承担测试逻辑。\n\n测试涉及具体外部可执行文件时，一律在命令执行边界使用 mock，核对参数、输入输出、退出状态及必要的失败／超时行为，跨语言集成和真实消费者测试也不得例外执行外部依赖。测试驱动与断言仍遵守被测生产单元的语言要求。真实构建、生成、检查和交付仍由登记的生产入口执行；mock 通过不证明外部程序的实际行为。用于验证脚本／插件协议的外部 fixture 应独立成文件，显式登记所有者、输入、依赖、成本和消费操作；它只能提供所需接口行为，不能藏入替代同语言测试的驱动或断言。各生产单元仍各自对应一个专属测试项目，独立脚本及其测试可以单独登记。\n\n混合语言宿主按生产单元分别配对。实现语言、测试语言及 Shell／Python 配对由宿主显式登记，配对判官核对这些声明与登记的测试入口，不按目录、扩展名、命令名或代码扫描推断语言及依赖。未登记语言、配对不符或观察到的实际执行不符须报错；声明核验不证明不存在隐藏的跨语言测试逻辑。此合同不要求宿主采用 Rust、特定目录结构或特定测试框架。\n\nprojects schema v2 要求每个 project／script 显式登记非空 `language`；projects 判官只核 DELTA 影响的专属配对，要求语言 ID 相同，唯一额外准入为生产 `shell`、测试 `python`。这两个保留 ID 由宿主显式选择，sh／bash 可登记为 `shell`；其它 ID 是不作推断、不归一化的字面值。schema v1 保留旧合同，不因升级二进制自动取得语言约束。\n\n配对检查验证登记，不从文件正文证明实现、测试驱动与 helper 的实际语言，也不证明不存在薄包装。实际操作身份仍由登记路由与原始执行回执核对。本仓采用 v2 声明；scoped CI 与 projects 判官共用配对和语言规则，scoped v1 登记保留旧解释。显式测试清单由 Rust `chrono-ci test-inventory` 读取宿主 `chrono-workflow-inventory/v1` 配置，核对登记的 Cargo/libtest 未过滤、ignored 与分组列表：未过滤清单及各分组须非空，各组互不相交，合计精确覆盖未过滤清单，ignored 清单须为空；不据此推导依赖或选测；采用检查原件保管的清单为每次调用分配独立目录，成功或失败均向调用方返回实际诊断地址，按原创建窗口退休。行为验证归 `ci-tests`。宿主 bootstrap 的 Rust 生产／专属测试项目及薄 shell 入口分别登记，由原生启动 CI 单元执行；Python 启动栈及其实现专属测试已从现役登记退役。示例的 v2 采用及 helper／外部 fixture 的完整语言登记仍未完成，不宣称本条全面启用。\n\n",
-      "origin": [
-        179,
-        194
-      ]
-    },
-    {
-      "id": "judge-projects/section-11",
-      "title": "11. 独立脚本和插件扩展示例",
-      "requires": [],
-      "text": "## 11. 独立脚本和插件扩展示例\n\n以下是未来新增脚本的登记形状，不是当前 files/scripts 里已经存在的文件：\n\n```json\n{\n  \"id\": \"format-report\",\n  \"path\": \".chrono-harness/scripts/format-report.py\",\n  \"test_script\": \"format-report-tests\",\n  \"actions\": {\"execute\": {\"operation\": \"script.format-report\",\n    \"tool\": \"python3\", \"argv\": [\".chrono-harness/scripts/format-report.py\"]}}\n}\n```\n\n同时登记 python3 工具、测试脚本、两者 FILEMAP 行、compile/build-input/test-execution 边及成本。\n测试脚本以 tests_for 指回 format-report；协议适配脚本登记为 judge-implementation。\n任意插件后端也由这样的具名适配程序接收 JSON，输出统一 findings；backend 的版本、\n配置、数据文件、环境输入都作为明确依赖登记，不能在启动时扫描目录扩充能力。\n对于无法可靠列举输入的插件，返回 E_INPUT_UNDECLARED，AI 补登记或选可描述的适配方法。\n\n",
-      "origin": [
-        1045,
-        1064
-      ]
-    },
-    {
-      "id": "judge-projects/scenario-009",
-      "title": "配对不唯一／缺失",
+      "id": "judge-projects/adapter-proof-boundary",
+      "title": "核实外部适配器内的判断",
+      "behavior": "外部适配器可以取得 IO、进程或解码观察。适配器自身作出的准入、状态维护与错误分类需要独立的已证明对应。",
+      "acceptance": [
+        "核验时能从实际输入追到 Verus 函数及其输出的消费位置；缺失接口假设或调用绑定时该项仍显示待证明。"
+      ],
       "requires": [
-        "judge-projects/issue-24",
-        "instructions/issue-9"
-      ],
-      "text": "| 两个项目共用一个专属测试或缺配对 | E_TEST_PAIR |\n",
-      "origin": [
-        1124,
-        1124
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
-        "https://github.com/chrono-harness/chrono-harness-instructions/issues/9",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24#issuecomment-7162628825"
-      ]
-    },
-    {
-      "id": "judge-projects/scenario-013",
-      "title": "独立脚本测试",
-      "requires": [
-        "judge-projects/issue-22"
-      ],
-      "text": "| 增加脚本和独立测试完整登记 | 只执行显式测试边选择的操作；无自动发现 |\n",
-      "origin": [
-        1128,
-        1128
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22#issuecomment-7162128762"
-      ]
-    },
-    {
-      "id": "judge-projects/scenario-025",
-      "title": "必需证明缺失／未执行／与真实调用不符",
-      "requires": [
-        "judge-projects/issue-23"
-      ],
-      "text": "| 第 2.1.1 节的必需证明缺失、未执行，或证明根／结果与真实生产调用不符 | 目标为 `E_VERUS_COVERAGE`，保持 `proposed`／`incomplete`；普通测试或 CI 通过不能代替证明；全仓覆盖门尚未实现 |\n",
-      "origin": [
-        1140,
-        1140
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7199889886",
-        "https://github.com/chrono-harness/chrono-harness-distribution/issues/37#issuecomment-7175835362",
-        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/36#issuecomment-7175550525",
-        "https://github.com/chrono-harness/chrono-harness-cache/issues/49#issuecomment-7176046240",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7177307895",
-        "https://github.com/chrono-harness/chrono-harness-judge-workflow/issues/48#issuecomment-7178408854",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/116#issuecomment-7181511009",
-        "https://github.com/chrono-harness/chrono-harness-instructions/issues/60#issuecomment-7181888089",
-        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/43#issuecomment-7181850234",
-        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/46#issuecomment-7182986309",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/119#issuecomment-7183046287",
-        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/49#issuecomment-7183542097",
-        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/52#issuecomment-7183920073",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/121#issuecomment-7184269735",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7188622439",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7189287462",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7192549641",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7192791217",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7194244365",
-        "https://github.com/chrono-harness/chrono-harness-test-git/issues/44#issuecomment-7194654026",
-        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/72#issuecomment-7195016469",
-        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/76",
-        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/76#issuecomment-7197570233"
-      ]
-    },
-    {
-      "id": "judge-projects/scenario-026",
-      "title": "外部适配器仍承担仓内判断或遗漏接口／调用绑定",
-      "requires": [
-        "judge-projects/issue-23"
-      ],
-      "text": "| 外部接口适配自身又决定准入、错误分类或状态，或遗漏接口假设／实际输入到 Verus 的调用绑定 | 仍属未闭合的证明义务，不按实现语言或外部脚本豁免；纯接口观察不能声称仓内决策已证明 |\n",
-      "origin": [
-        1141,
-        1141
+        "judge-projects/proof-input-receipts"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23",
@@ -185,16 +72,163 @@
       ]
     },
     {
-      "id": "judge-projects/scenario-058",
-      "title": "实现测试同语言",
-      "requires": [
-        "judge-projects/issue-24",
-        "instructions/issue-9"
+      "id": "judge-projects/exclusive-test-pair",
+      "title": "生产项目与专属测试一一配对",
+      "behavior": "生产项目和测试项目应双向登记唯一配对。",
+      "acceptance": [
+        "两个生产项目共用同一专属测试，或生产项目缺少配对时，返回 E_TEST_PAIR 并指出对应登记。"
       ],
-      "text": "| 生产单元及其专属测试、断言和测试 helper 使用同一种语言 | 按显式配对和 DELTA 运行对应测试，不引入额外语言要求 |\n",
-      "origin": [
-        1173,
-        1173
+      "requires": [
+        "judge-projects/test-helper-invocation",
+        "instructions/independent-generator-tests"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/9",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24#issuecomment-7162628825"
+      ]
+    },
+    {
+      "id": "judge-projects/foreign-test-logic",
+      "title": "拒绝包装器隐藏的跨语言断言",
+      "behavior": "依据语言声明及已取得的真实执行证据核对测试逻辑，检查解释器参数、源码字符串和薄包装中的已知跨语言实现。",
+      "acceptance": [
+        "发现违规时给出生产单元及不匹配的测试入口和语言，无跨语言证据的范围按实际观察说明。"
+      ],
+      "requires": [
+        "judge-projects/test-helper-invocation"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24#issuecomment-7167167132"
+      ]
+    },
+    {
+      "id": "judge-projects/missing-required-proof",
+      "title": "报告缺少或不匹配的证明",
+      "behavior": "必需证明未执行、证明根与实际调用不符或结果缺失时，报告覆盖缺口并保留已有执行原件。",
+      "acceptance": [
+        "覆盖判法要求 E_VERUS_COVERAGE，未满足的覆盖保持 proposed 或 incomplete。普通用例或其他 CI 作业成功不能填补缺口。"
+      ],
+      "requires": [
+        "judge-projects/proof-input-receipts"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7199889886",
+        "https://github.com/chrono-harness/chrono-harness-distribution/issues/37#issuecomment-7175835362",
+        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/36#issuecomment-7175550525",
+        "https://github.com/chrono-harness/chrono-harness-cache/issues/49#issuecomment-7176046240",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7177307895",
+        "https://github.com/chrono-harness/chrono-harness-judge-workflow/issues/48#issuecomment-7178408854",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/116#issuecomment-7181511009",
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/60#issuecomment-7181888089",
+        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/43#issuecomment-7181850234",
+        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/46#issuecomment-7182986309",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/119#issuecomment-7183046287",
+        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/49#issuecomment-7183542097",
+        "https://github.com/chrono-harness/chrono-harness-judge-mixed/issues/52#issuecomment-7183920073",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/121#issuecomment-7184269735",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7188622439",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7189287462",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7192549641",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7192791217",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23#issuecomment-7194244365",
+        "https://github.com/chrono-harness/chrono-harness-test-git/issues/44#issuecomment-7194654026",
+        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/72#issuecomment-7195016469",
+        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/76",
+        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/76#issuecomment-7197570233"
+      ]
+    },
+    {
+      "id": "judge-projects/plugin-input-errors",
+      "title": "向使用方报告插件缺失输入",
+      "behavior": "在实际采用脚本插件的宿主上验证输入及适配器边界，将缺失或错误的外部输入按原调用链报告。",
+      "acceptance": [
+        "移除必要输入后，受影响操作不能通过并报告具体输入。恢复相同输入后可从同一登记方法得到有效结果。"
+      ],
+      "requires": [
+        "judge-registration/retirement-mapping",
+        "judge-projects/registered-script-plugins",
+        "judge-mixed/mixed-policy-change"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22"
+      ]
+    },
+    {
+      "id": "judge-projects/polyglot-test-selection",
+      "title": "对混合语言宿主逐单元选测",
+      "behavior": "每个生产单元独立声明语言、对应测试与操作，不从仓库的主要语言推断其他单元。",
+      "acceptance": [
+        "修改一种语言的单元只选择有依赖关系的测试；无 Rust 单元或已声明依赖时不增加 Rust 工具链要求。"
+      ],
+      "requires": [
+        "judge-projects/test-helper-invocation"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24#issuecomment-7163118373"
+      ]
+    },
+    {
+      "id": "judge-projects/proof-input-receipts",
+      "title": "核对选中证明的实际编译输入",
+      "behavior": "对每个选中证明收取原始编译器依赖及输出库，并核对本次固定源码、证明根及真实下游调用。",
+      "acceptance": [
+        "在声称已覆盖的根中替换源码或移除实际调用后，对应证明或行为验收能识别该差异。"
+      ],
+      "requires": [
+        "judge-filemap/impact-result-witnesses",
+        "judge-projects/proof-to-implementation",
+        "judge-projects/verus-production-coverage",
+        "main/coverage-claims",
+        "judge-projects/proof-scope-report"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23"
+      ]
+    },
+    {
+      "id": "judge-projects/proof-scope-report",
+      "title": "区分已证明范围与未闭合义务",
+      "behavior": "按实际纳入核验的根、调用和接口边界说明 Verus 覆盖范围。",
+      "acceptance": [
+        "读者可逐项定位已验证的局部实现和仍缺证的部分。局部证明成功只支持该根及其已核前提。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "judge-projects/proof-to-implementation",
+      "title": "使形式化前提对应实际实现",
+      "behavior": "对每项形式结论，记录其固定定义、输入、假设、推论及真实消费位置。由同源 Verus 定义约束本仓的可执行判断。",
+      "acceptance": [
+        "从产品入口能定位生产函数、验证根及实际调用，能说明哪些假设来自外部接口。",
+        "当反例推翻前提时，在负责位置修正证明、合同或实现，并按原范围复验。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "judge-projects/registered-script-plugins",
+      "title": "按登记运行独立脚本和插件",
+      "behavior": "宿主显式登记脚本及专属测试、工具、参数、输入、输出和依赖。判官通过公开协议运行被选中的插件。",
+      "acceptance": [
+        "只执行本次显式测试边选择的动作，脚本无需创建空编译项目。",
+        "适配器缺少外部输入或证据时保留错误并阻断相应操作，不通过扫描目录默认选择其他脚本。"
+      ],
+      "details": "脚本 owner 逐项登记路径、工具、argv、专属测试、tests_for、FILEMAP 文件与输入/执行边和成本。适配判官协议的脚本标为 judge-implementation。脚本读取未声明输入时保留 E_INPUT_UNDECLARED。",
+      "requires": []
+    },
+    {
+      "id": "judge-projects/same-language-execution",
+      "title": "执行同语言的测试与断言",
+      "behavior": "对生产单元、测试入口及承载断言的 helper 核验显式语言配对，按本次 DELTA 选测。",
+      "acceptance": [
+        "测试工程、断言和实际启动方法均归属该单元，运行只需要其登记的语言工具。"
+      ],
+      "requires": [
+        "judge-projects/test-helper-invocation",
+        "instructions/independent-generator-tests"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
@@ -203,31 +237,40 @@
       ]
     },
     {
-      "id": "judge-projects/scenario-059",
-      "title": "声明或实际跨语言／内嵌测试",
-      "requires": [
-        "judge-projects/issue-24"
+      "id": "judge-projects/scheduled-process-execution",
+      "title": "按计划和资源声明执行操作",
+      "behavior": "取得 routes 核过的依赖顺序、并发上限、优先级和资源声明后启动已就绪操作。共享资源或重叠输出需要互斥。",
+      "acceptance": [
+        "两项独立操作可在并发上限内同时运行；相同输出命名空间不能同时写。改变 execution_scheduling.priority 后顺序满足新的有效计划。",
+        "完整回收已加入的子进程并保留真实退出、信号或超时结果。依赖失败只阻断对应后继。"
       ],
-      "text": "| 除 Shell／Python 配对外，登记或实际执行证据显示不同语言承担测试逻辑，包括源码字符串／解释器参数／薄包装 | 配对判官拒绝并指出生产单元、语言声明及不符的测试入口；不能凭外层文件语言放行，也不声称自动识别任意隐藏逻辑 |\n",
-      "origin": [
-        1174,
-        1174
+      "details": "并发上限只限制同时运行的操作数。等待前置终态，冲突就绪项允许让其他独立项先运行。优先序只允许唯一且存在的操作 ID，先按 priority、再按计划原序。回执以规范计划顺序输出。Unix 对已知 launch tree 使用匿名继承描述符跟踪，自有线程和子孙必须加入；超时清理有界，跨调用外部写者或已关闭继承描述符的外部树超出该保护。",
+      "requires": []
+    },
+    {
+      "id": "judge-projects/select-script-test",
+      "title": "选择独立脚本的测试",
+      "behavior": "新脚本有唯一专属测试，实际方法和依赖都由登记指定。",
+      "acceptance": [
+        "只运行显式测试执行边选中的脚本操作，旁边新增但未选中的其他脚本保持未执行。"
+      ],
+      "requires": [
+        "judge-projects/plugin-input-errors"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24#issuecomment-7167167132"
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22#issuecomment-7162128762"
       ]
     },
     {
-      "id": "judge-projects/scenario-060",
-      "title": "shell 实现／Python 测试",
-      "requires": [
-        "judge-projects/issue-24"
+      "id": "judge-projects/shell-python-tests",
+      "title": "允许 Shell 的 Python 测试",
+      "behavior": "Shell 生产单元可显式与独立 Python 测试配对。",
+      "acceptance": [
+        "该配对能通过语言核对。归属、测试边、登记操作和实际结果仍逐项检查。"
       ],
-      "text": "| Shell 脚本显式配对 Python 测试 | 允许该配对；继续核对独立归属、依赖、操作及实际测试结果 |\n",
-      "origin": [
-        1175,
-        1175
+      "requires": [
+        "judge-projects/test-helper-invocation"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
@@ -235,88 +278,41 @@
       ]
     },
     {
-      "id": "judge-projects/scenario-061",
-      "title": "混合语言隔离",
+      "id": "judge-projects/test-helper-invocation",
+      "title": "核对混合语言测试的实际入口",
+      "behavior": "按单元关联测试方法、真实调用参数和承担断言的 helper，验证声明与运行一致。",
+      "acceptance": [
+        "使用相同语言且绑定正确时核到真实执行；把断言改为未准许的外语解释器执行时指出具体入口。"
+      ],
       "requires": [
-        "judge-projects/issue-24"
-      ],
-      "text": "| 混合语言宿主分别登记各生产单元与同语言测试 | 各单元独立选测；不推断宿主语言、不合并测试项目，不引入 Rust 工具链前提 |\n",
-      "origin": [
-        1176,
-        1176
+        "judge-projects/test-language-contract",
+        "judge-projects/registered-script-plugins",
+        "main/coverage-claims"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24#issuecomment-7163118373"
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24"
       ]
     },
     {
-      "id": "judge-projects/section-scheduling-execution",
-      "title": "本地调度和真实执行",
-      "requires": [],
-      "text": "现役本地执行扩展由 projects 唯一调度 routes 已合并的 DAG。显式有限 cap 只限操作数，不推断 CPU／语言，不限工具内部线程；前置未终结等待，失败只阻断后继，冲突 ready 项可让位于独立项。回执保留原字节与失败，结果按规范计划顺序输出，线程与已知嵌套 runner 进程由原 runner 引擎收束。FILEMAP 声明缺失／未知／歧义在执行前失败；两端 cap、claim、冲突消费者与输出登记变更进入 DELTA，collection 仅重建核原登记和证据。\n\nUnix 匿名继承描述符承载已知 launch tree，超时后有限清理不延长执行额度；不承诺跨调用锁或关闭继承描述符的未登记外部进程树。本宿主 cap 2 与独立输出／workflow inventory 共用 claim 属于宿主政策；未从 owner suites 声称完整 canonical／native 成功、交付或完整 SPEC 验收。\n\n`execution_scheduling.priority` 可显式登记启动优先顺序，只含不重复的已登记操作 ID；空／未知 ID 或类型错误在业务执行前拒绝。就绪项先按该列表、再按未列项的规范计划顺序选择；依赖、失败传播、cap 和资源／输出排斥仍同时生效。优先级不新增选择义务、不推断耗时，也不阻止不冲突的就绪项前进。完整列表进入计划身份及留存核对；缺省或空列表保留旧序列化身份。列表重排、修改和删除按两端登记影响所有计划消费者，报告顺序仍为规范计划顺序。\n\n",
-      "origin": [
-        1365,
-        1370
-      ]
+      "id": "judge-projects/test-language-contract",
+      "title": "按生产单元核对测试语言",
+      "behavior": "测试断言、驱动及承载测试逻辑的 helper 使用对应生产单元的语言。Shell 实现可显式选用 Python 测试，混合语言宿主逐单元登记。",
+      "acceptance": [
+        "读取专属测试入口及真实调用选定测试；仅靠外层文件扩展名不能通过语言验收。",
+        "夹具保存外部接口数据，外部程序在测试命令边界用替身核参数、输入输出和退出行为。"
+      ],
+      "requires": []
     },
     {
-      "id": "judge-projects/section-verus",
-      "title": "Verus 原有实施范围",
-      "requires": [],
-      "text": "## Verus 当前实施范围\n\n规范要求由第 2.1.1 节维护。下文只说明当前局部实现，不表示完整覆盖门已启用。\n\n",
-      "origin": [
-        1416,
-        1419
+      "id": "judge-projects/verus-production-coverage",
+      "title": "核对生产决策和整 crate 证明",
+      "behavior": "将生产判断、状态维护及其独立边界预期纳入登记的 Verus 根。把实际编译输入、执行参数、验证报告和生产调用关联到候选源码。",
+      "acceptance": [
+        "program 和 specification 文件须有非空证明根及唯一操作。启用文件分类后，原有这两类文件改登为 data 会得到 E_VERUS_COVERAGE。",
+        "缺少必需证明、缩小验证范围、错用源码或无法证明结果由真实入口消费时，标明未闭合义务、proposed 或 incomplete。"
       ],
-      "scope": "原仓固定时点的覆盖声明。现役覆盖按生产所有者、整 crate 根与真实使用方回执核对。",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
-    },
-    {
-      "id": "judge-projects/issue-23",
-      "title": "在选中操作上核对证明根、实际编译输入和生产调用",
-      "requires": [
-        "judge-filemap/issue-19",
-        "judge-projects/section-2-1",
-        "judge-projects/section-2-1-1",
-        "main/section-14",
-        "judge-projects/section-verus"
-      ],
-      "text": "在选中操作上核对证明根、实际编译输入和生产调用",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/23",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
-    },
-    {
-      "id": "judge-projects/issue-24",
-      "title": "验证混合语言宿主的实际测试入口与 helper 声明",
-      "requires": [
-        "judge-projects/section-2-2",
-        "judge-projects/section-11",
-        "main/section-14"
-      ],
-      "text": "验证混合语言宿主的实际测试入口与 helper 声明",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/24",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
-    },
-    {
-      "id": "judge-projects/issue-22",
-      "title": "在已登记脚本宿主验收插件适配器与外部输入缺失的错误",
-      "requires": [
-        "judge-registration/issue-46",
-        "judge-projects/section-11",
-        "judge-mixed/section-8"
-      ],
-      "text": "在已登记脚本宿主验收插件适配器与外部输入缺失的错误",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
+      "details": "固定 Verus 修订、编译器及宏版本、完整参数、依赖、证据来源和文件角色。受治理源码须有非空根、唯一登记的验证操作及消费身份，按实际编译输入与原库核对。以 --no-cheating、--no-external-by-default 等登记参数和显式外部接口假设约束验证；external_body 声明不能自行证明其内部行为。独立预期覆盖成功、拒绝和边界。启用 require_new_file_classification 时检查新增文件。跨路径移动需用固定项目身份维持 program/specification 义务；旧路径离开图不能用来撤销真实调用的验证义务。",
+      "requires": []
     },
     {
       "id": "judge-projects/linux-arm64-release",
