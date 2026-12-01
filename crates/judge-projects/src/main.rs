@@ -59,8 +59,14 @@ fn main() -> std::process::ExitCode {
     let input = io::stdin().lock();
     let result = match operation {
         Entry::Version => {
-            println!("chrono-judge-projects {}", env!("CARGO_PKG_VERSION"));
-            return std::process::ExitCode::SUCCESS;
+            let mut output = io::stdout().lock();
+            writeln!(
+                output,
+                "chrono-judge-projects {}",
+                env!("CARGO_PKG_VERSION")
+            )
+            .and_then(|()| output.flush())
+            .map_err(|error| error.to_string())
         }
         Entry::Evaluate => chrono_judge_projects::evaluate_original(input, io::stdout().lock()),
         Entry::Execute => std::env::current_dir()
