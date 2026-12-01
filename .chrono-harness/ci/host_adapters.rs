@@ -6,6 +6,10 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn deployed_ci_installer() -> (source: &'static str) {
+    include_str!("../../.chrono-harness/ci/install.sh")
+}
+
 /// A mise setup installs tools first and refreshes the rules only when selected.
 pub fn setup_sequence(commands: &[String], instructions: bool) -> (accepted: bool)
     ensures accepted == (commands.len() == (if instructions { 2usize } else { 1usize })
@@ -426,4 +430,18 @@ mod native {
         let extra = "[tools]\n[tasks.harness-setup]\nrun = ['sh .chrono-harness/install-tools.sh', 'another-command']";
         assert!(!setup_matches(extra, false));
     }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn hosted_installer_selects_verified_component_paths() {
+    let installer = deployed_ci_installer();
+    assert!(installer.contains("CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci"));
+    assert!(
+        installer
+            .contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap")
+    );
+    assert!(
+        installer.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
+    );
 }
