@@ -54,19 +54,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the fixed runner
-        if: matrix.platform != 'linux-aarch64'
         id: runner
-        uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
+        uses: chrono-harness/chrono-harness-runner@2a40743655d242b72668eff5677afdcb8ec2bfed
         with:
           add-to-path: 'true'
       - name: Install the fixed registration judge
-        if: matrix.platform != 'linux-aarch64'
         id: registration
-        uses: chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363
+        uses: chrono-harness/chrono-harness-judge-registration@c5b0c59cbd8c8c11de01b81dd16d0a16ca5a6976
         with:
           add-to-path: 'true'
       - name: Bind the fixed runtime commands to the project-pairs paths
-        if: matrix.platform != 'linux-aarch64'
         shell: bash
         env:
           RUNNER_EXECUTABLE: ${{ steps.runner.outputs.executable }}
@@ -76,21 +73,6 @@ jobs:
           mkdir -p .chrono-harness/bin
           ln -s "$RUNNER_EXECUTABLE" .chrono-harness/bin/chrono-harness
           ln -s "$REGISTRATION_EXECUTABLE" .chrono-harness/bin/chrono-judge-registration
-      - name: Install the pinned runtime source on Linux ARM64
-        if: matrix.platform == 'linux-aarch64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          prefix="$RUNNER_TEMP/release-tools"
-          cargo install --locked --root "$prefix" --git https://github.com/chrono-harness/chrono-harness-runner.git \
-            --rev 93afb9c94188f272d8bbf3a888a3c9ce24487435 chrono-harness
-          cargo install --locked --root "$prefix" --git https://github.com/chrono-harness/chrono-harness-judge-registration.git \
-            --rev 6aaa44197f152b6a8d3a8012a450548b211b3572 chrono-judge-registration
-          mkdir -p .chrono-harness/bin
-          for tool in chrono-harness chrono-judge-registration; do
-            ln -s "$prefix/bin/$tool" ".chrono-harness/bin/$tool"
-          done
-          echo "$prefix/bin" >> "$GITHUB_PATH"
       - name: Build and exercise the release binary
         shell: bash
         env:
