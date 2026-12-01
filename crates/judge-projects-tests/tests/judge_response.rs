@@ -76,6 +76,41 @@ fn judge_response_preserves_findings_and_execution_severity() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn version_query_reports_stdout_failure() {
+    use std::process::Command;
+
+    // The registered native check builds the product in this Cargo target before testing.
+    let target = std::env::var_os("CARGO_TARGET_DIR").expect("native check sets CARGO_TARGET_DIR");
+    let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(target)
+        .join("debug/chrono-judge-projects");
+    let manifest: toml::Value =
+        toml::from_str(include_str!("../../judge-projects/Cargo.toml")).unwrap();
+    let version = manifest["package"]["version"].as_str().unwrap();
+    let output = Command::new(&binary).arg("--version").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        format!("chrono-judge-projects {version}\n").as_bytes()
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(&binary)
+        .arg("--version")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("Broken pipe"), "{diagnostic}");
+    assert!(!diagnostic.contains("panic"), "{diagnostic}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn judge_reports_open_failure_with_the_request_identity() {
     use chrono_judge_projects::{evaluate_original, judge};
     use serde_json::json;
