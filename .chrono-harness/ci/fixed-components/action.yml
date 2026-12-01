@@ -8,7 +8,7 @@ runs:
     - id: component-host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
     - id: component-runner
-      uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
+      uses: chrono-harness/chrono-harness-runner@2a40743655d242b72668eff5677afdcb8ec2bfed
     - id: component-worktree
       uses: chrono-harness/chrono-harness-worktree@e4bcc263331d3c0b5e9573093ae8b836f24dacc9
     - id: component-diagnostics
@@ -18,7 +18,7 @@ runs:
     - id: component-judge-routes
       uses: chrono-harness/chrono-harness-judge-routes@27876a5fabef78037bc07ae7c6dd72d23b2cc76e
     - id: component-judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363
+      uses: chrono-harness/chrono-harness-judge-registration@c5b0c59cbd8c8c11de01b81dd16d0a16ca5a6976
     - id: component-judge-projects
       uses: chrono-harness/chrono-harness-judge-projects@67e5a4dcdcc0ee7b4183e80a10c90d4b7f38359d
     - id: component-judge-filemap
