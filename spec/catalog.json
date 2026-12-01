@@ -318,9 +318,13 @@
       "id": "judge-projects/linux-arm64-release",
       "title": "原生 Linux ARM64 发行",
       "requires": [],
-      "text": "每个版本在 Linux ARM64 编译并执行原生发行检查。发行资产 chrono-judge-projects-linux-aarch64 的 SHA-256 载于同一版 SHA256SUMS。",
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125"
+      ],
+      "behavior": "每个版本在原生 Linux ARM64 环境编译并运行发行检查，发布 chrono-judge-projects-linux-aarch64 和同版 SHA256SUMS。",
+      "acceptance": [
+        "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
+        "下载该版 chrono-judge-projects-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
       ]
     }
   ],
@@ -331,6 +335,17 @@
       "change": "added",
       "state": "ready",
       "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/actions/runs/46472579590"
+      ]
+    },
+    {
+      "requirement": "judge-projects/linux-arm64-release",
+      "tag": "v0.1.16",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-main/pull/100",
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125",
         "https://github.com/chrono-harness/chrono-harness-judge-projects/actions/runs/46472579590"
       ]
