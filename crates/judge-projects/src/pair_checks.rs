@@ -95,12 +95,14 @@ pub fn lookup_row<T: RegistryColumns>(table: &T, key: &[&str], exclusive: bool) 
     first
 }
 
-/// FILEMAP output declarations use literal UTF-8 byte prefixes.
-pub fn path_prefix(path: &[u8], prefix: &[u8]) -> (yes: bool)
+/// Directory declarations include descendants. A file declaration matches its complete name.
+pub fn artifact_matches(path: &[u8], prefix: &[u8]) -> (yes: bool)
     ensures yes == (prefix.len() <= path.len() &&
+        (prefix.len() == path.len() || (prefix.len() > 0 && prefix@[prefix.len() - 1] == 47)) &&
         forall|i: int| 0 <= i < prefix.len() ==> #[trigger] path@[i] == #[trigger] prefix@[i]),
 {
-    if path.len() < prefix.len() { return false; }
+    if path.len() < prefix.len() || (path.len() != prefix.len()
+        && (prefix.len() == 0 || prefix[prefix.len() - 1] != 47)) { return false; }
     let mut i = 0;
     while i < prefix.len()
         invariant i <= prefix.len() <= path.len(),
@@ -576,18 +578,17 @@ pub(crate) fn check<'a>(
             }
             for artifact in artifacts.iter().filter(|a| a["owner"] == owner) {
                 let path = artifact["path"].as_str().unwrap();
-                if files
-                    .iter()
-                    .any(|f| path_prefix(f["path"].as_str().unwrap().as_bytes(), path.as_bytes()))
-                {
+                if files.iter().any(|f| {
+                    artifact_matches(f["path"].as_str().unwrap().as_bytes(), path.as_bytes())
+                }) {
                     return Err(format!(
                         "E_TEST_PAIR: generated output contains registered input: {path}"
                     ));
                 }
                 for other in artifacts.iter().filter(|a| a["owner"] != owner) {
                     let other_path = other["path"].as_str().unwrap();
-                    if path_prefix(path.as_bytes(), other_path.as_bytes())
-                        || path_prefix(other_path.as_bytes(), path.as_bytes())
+                    if artifact_matches(path.as_bytes(), other_path.as_bytes())
+                        || artifact_matches(other_path.as_bytes(), path.as_bytes())
                     {
                         return Err(format!(
                             "E_TEST_PAIR: overlapping registered outputs: {path}, {other_path}"

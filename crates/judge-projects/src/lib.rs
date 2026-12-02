@@ -640,10 +640,11 @@ fn snapshot_with_reader(
     let state = reader.checkout(artifacts)?;
     if state.head != candidate
         || !state.tracked.is_empty()
-        || state
-            .untracked
-            .iter()
-            .any(|p| !artifacts.iter().any(|a| p.starts_with(a.as_str())))
+        || state.untracked.iter().any(|p| {
+            !artifacts
+                .iter()
+                .any(|a| pair_checks::artifact_matches(p.as_bytes(), a.as_bytes()))
+        })
         || state.index_flags.iter().any(|f| {
             f.tag.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 || f.tag.eq_ignore_ascii_case("S")
@@ -1092,11 +1093,11 @@ fn validate_unit_report(
         || top_request.registries.candidate != top_request.candidate.root.join(".chrono-harness")
         || top_request.checkout.head != top_request.candidate.commit
         || !top_request.checkout.tracked.is_empty()
-        || top_request
-            .checkout
-            .untracked
-            .iter()
-            .any(|path| !artifact_dirs.iter().any(|dir| path.starts_with(dir)))
+        || top_request.checkout.untracked.iter().any(|path| {
+            !artifact_dirs
+                .iter()
+                .any(|dir| pair_checks::artifact_matches(path.as_bytes(), dir.as_bytes()))
+        })
         || top_request.checkout.index_flags.iter().any(|flag| {
             flag.tag.is_empty()
                 || flag.tag.as_bytes()[0].is_ascii_lowercase()
