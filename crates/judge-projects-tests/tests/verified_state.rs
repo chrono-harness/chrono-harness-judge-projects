@@ -1004,6 +1004,26 @@ fn another_operations_compiler_output_cannot_be_claimed(flat: bool, canonical: b
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn dynamic_compiler_products_belong_to_the_consumer_until_join() {
+    use state::operation_io::{compiler_member, retain_for_consumer};
+    proof {
+        reveal_strlit("rlib"); reveal_strlit("so"); reveal_strlit("dylib");
+        reveal_strlit("--crate-type=lib"); reveal_strlit("--crate-type=cdylib");
+    }
+    let static_archive = compiler_member("--crate-type=lib", "rlib");
+    let linux = compiler_member("--crate-type=cdylib", "so");
+    let mac = compiler_member("--crate-type=cdylib", "dylib");
+    let wrong_type = compiler_member("--crate-type=lib", "so");
+    let wrong_extension = compiler_member("--crate-type=cdylib", "rlib");
+    assert(static_archive && linux && mac && !wrong_type && !wrong_extension);
+    let needed = retain_for_consumer(true, true, "--crate-type=cdylib", true);
+    let standalone = retain_for_consumer(true, true, "--crate-type=cdylib", false);
+    let external = retain_for_consumer(true, false, "--crate-type=cdylib", true);
+    let archive = retain_for_consumer(true, true, "--crate-type=lib", true);
+    assert(needed && !standalone && !external && !archive);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn compiler_release_needs_success_join_and_operation_ownership() {
     proof {
         reveal_strlit("passed"); reveal_strlit("error");

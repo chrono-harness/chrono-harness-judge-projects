@@ -358,11 +358,12 @@ fn execute(
     };
     // Scoped threads are joined even if a launch, receipt or worker fails. Claims
     // are acquired together by this sole coordinator, never inside workers.
-    let rows = std::thread::scope(|scope| {
+    let (rows, deferred) = std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut pending: BTreeSet<usize> = (0..plan.operations.len()).collect();
         let mut running = BTreeSet::new();
         let mut rows = BTreeMap::new();
+        let mut deferred = Vec::new();
         while !pending.is_empty() || !running.is_empty() {
             let mut progressed = false;
             for &index in &dispatch.order {
@@ -431,16 +432,22 @@ fn execute(
                             event_id = "projects.operation_started",
                             "operation worker started"
                         );
-                        let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            execute_operation(plan, index, plan_original, routes, runner)
-                        }))
-                        .unwrap_or_else(|_| OperationResult {
-                            operation: op.method.operation.clone(),
-                            status: "error".into(),
-                            receipt: None,
-                            error: Some("operation worker panicked".into()),
-                            original: None,
-                        });
+                        let (row, retained) =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                execute_operation(plan, index, plan_original, routes, runner)
+                            }))
+                            .unwrap_or_else(|_| {
+                                (
+                                    OperationResult {
+                                        operation: op.method.operation.clone(),
+                                        status: "error".into(),
+                                        receipt: None,
+                                        error: Some("operation worker panicked".into()),
+                                        original: None,
+                                    },
+                                    None,
+                                )
+                            });
                         tracing::info!(
                             event_id = "projects.operation_completed",
                             status = row.status,
@@ -448,7 +455,7 @@ fn execute(
                             error = row.error.as_deref().unwrap_or(""),
                             "operation result available; enclosing execution may be incomplete"
                         );
-                        let _ = tx.send((index, row));
+                        let _ = tx.send((index, row, retained));
                     });
                 });
                 if let Err(error) = launch {
@@ -470,8 +477,12 @@ fn execute(
                     .map(|i| &plan.operations[*i].method.operation)
                     .collect();
                 tracing::info!(event_id = "projects.scheduler_wait", running_operations = %serde_json::to_string(&operations).expect("operation identities serialize"), "waiting for an owned worker result");
-                let (index, row) = rx.recv().expect("owned workers always send terminal rows");
+                let (index, row, retained) =
+                    rx.recv().expect("owned workers always send terminal rows");
                 running.remove(&index);
+                if let Some(compiler) = retained {
+                    deferred.push((index, compiler));
+                }
                 statuses.insert(row.operation.clone(), row.status.clone());
                 rows.insert(index, row);
             } else if !pending.is_empty() && !progressed {
@@ -484,12 +495,18 @@ fn execute(
             event_id = "projects.workers_join",
             "leaving scheduler scope; owned worker threads must still join"
         );
-        rows
+        (rows, deferred)
     });
     tracing::info!(
         event_id = "projects.workers_joined",
         "all operation workers joined"
     );
+    // Each producer session still owns the exact files and its durable result.
+    // A failed or unknown consumer leaves the originals available to diagnose it.
+    let all_passed = rows.values().all(|row| row.status == "passed");
+    for (index, compiler) in deferred {
+        compiler.finish(&rows[&index], all_passed)?;
+    }
     for row in rows.into_values() {
         if row.status == "blocked" {
             results.blocked.push(row);
@@ -527,7 +544,7 @@ fn execute_operation(
     plan_original: &Value,
     routes: &Routes,
     runner: &Path,
-) -> OperationResult {
+) -> (OperationResult, Option<state::Operation>) {
     let op = &plan.operations[index];
     let mut state = None;
     let result = (|| {
@@ -570,13 +587,30 @@ fn execute_operation(
         },
     );
     if let Some(state) = state {
-        let original = state.finish(&row);
-        verified_state::published_operation(row, original, |previous, error| match previous {
-            Some(previous) => format!("{previous}; operation original publication: {error}"),
-            None => format!("operation original publication: {error}"),
-        })
+        let mut retained = None;
+        let original = state.write_result(&row).and_then(|reference| {
+            if state::retain_for_consumer(
+                row.status == "passed",
+                state.owns_compiler_output(),
+                op.method.argv.first().map(String::as_str).unwrap_or(""),
+                plan.operations
+                    .iter()
+                    .any(|other| other.predecessors.contains(&row.operation)),
+            ) {
+                retained = Some(state);
+            } else {
+                state.finish(&row, true)?;
+            }
+            Ok(reference)
+        });
+        let row =
+            verified_state::published_operation(row, original, |previous, error| match previous {
+                Some(previous) => format!("{previous}; operation original publication: {error}"),
+                None => format!("operation original publication: {error}"),
+            });
+        (row, retained)
     } else {
-        row
+        (row, None)
     }
 }
 /// Validate the caller's affected pairs in a fixed project registry.
