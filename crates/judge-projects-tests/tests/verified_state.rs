@@ -211,11 +211,13 @@ fn registry_pairs_keep_first_match_exclusivity_and_literal_prefix<T: state::pair
     let unique = state::pair_checks::lookup_row(table,key,true);
     assert(first == Some(a));
     assert(unique.is_none());
-    let exact = state::pair_checks::path_prefix(&[97,98], &[97,98]);
-    let nested = state::pair_checks::path_prefix(&[97,98,99], &[97,98]);
-    let reversed = state::pair_checks::path_prefix(&[97], &[97,98]);
-    let other = state::pair_checks::path_prefix(&[97,99], &[97,98]);
-    assert(exact && nested && !reversed && !other);
+    let exact = state::pair_checks::artifact_matches(&[97,98], &[97,98]);
+    let nested = state::pair_checks::artifact_matches(&[97,98,99], &[97,98]);
+    let reversed = state::pair_checks::artifact_matches(&[97], &[97,98]);
+    let other = state::pair_checks::artifact_matches(&[97,99], &[97,98]);
+    let child = state::pair_checks::artifact_matches(&[97,47,99], &[97,47]);
+    let file_child = state::pair_checks::artifact_matches(&[97,47,99], &[97]);
+    assert(exact && child && !nested && !reversed && !other && !file_child);
 }
 
 #[cfg(verus_keep_ghost)]
