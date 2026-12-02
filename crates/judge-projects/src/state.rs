@@ -12,6 +12,24 @@ pub fn owned_compiler_output(exact_name: bool, single_component: bool, canonical
 {
     exact_name && single_component && canonical
 }
+
+/// Runner checks the full invocation. Projects also checks the exact filename
+/// owned by this operation before acquiring its managed destination.
+pub fn compiler_member(kind: &str, suffix: &str) -> (accepted: bool)
+    ensures accepted == (kind@ == "--crate-type=lib"@ && suffix@ == "rlib"@
+        || kind@ == "--crate-type=cdylib"@ && (suffix@ == "so"@ || suffix@ == "dylib"@)),
+{
+    kind == "--crate-type=lib" && suffix == "rlib"
+        || kind == "--crate-type=cdylib" && (suffix == "so" || suffix == "dylib")
+}
+
+/// A managed dynamic library with a subsequent consumer stays under the lease
+/// of the producing Runner session while the scheduler executes that consumer.
+pub fn retain_for_consumer(passed: bool, managed: bool, kind: &str, has_successor: bool) -> (held: bool)
+    ensures held == (passed && managed && kind@ == "--crate-type=cdylib"@ && has_successor),
+{
+    passed && managed && kind == "--crate-type=cdylib" && has_successor
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -243,13 +261,12 @@ impl Operation {
                 .get(10)
                 .filter(|output| std::path::Path::new(output).starts_with(run))
             {
-                let expected = format!("{run}/{}.rlib", op.method.operation);
-                let mut originals = Session::open(&plan.root, runner, "retained-artifacts-v1")?;
-                originals.call::<()>(json!({"operation":"check-artifact-path","path":expected}))?;
-                originals.close()?;
-
+                let stem = format!("{run}/{}.", op.method.operation);
+                let owned_name = output
+                    .strip_prefix(&stem)
+                    .is_some_and(|suffix| compiler_member(&op.method.argv[0], suffix));
                 if !owned_compiler_output(
-                    output == &expected,
+                    owned_name,
                     !op.method.operation.contains('/'),
                     crate::commands::query(
                         &plan.root,
@@ -262,7 +279,10 @@ impl Operation {
                         "compiler output in the run directory must belong to this operation".into(),
                     );
                 }
-                compiler_output = Some(expected);
+                let mut originals = Session::open(&plan.root, runner, "retained-artifacts-v1")?;
+                originals.call::<()>(json!({"operation":"check-artifact-path","path":output}))?;
+                originals.close()?;
+                compiler_output = Some(output.clone());
             }
         }
         let original = Original::begin(
@@ -320,7 +340,7 @@ impl Operation {
         }))
     }
 
-    pub(crate) fn finish(self, row: &OperationResult) -> Result<Value, String> {
+    pub(crate) fn write_result(&self, row: &OperationResult) -> Result<Value, String> {
         let retained_process = if let Some(receipt) = &row.receipt {
             #[derive(serde::Deserialize)]
             struct Evidence {
@@ -359,11 +379,20 @@ impl Operation {
         } else {
             None
         };
-        let reference = self.original.write(
+        self.original.write(
             "result.json",
             &encoded(&self.original, row, retained_process)?,
-        )?;
-        self.retire_compiler_files(row)?;
+        )
+    }
+
+    pub(crate) fn owns_compiler_output(&self) -> bool {
+        self.compiler_output.is_some()
+    }
+
+    pub(crate) fn finish(self, row: &OperationResult, release: bool) -> Result<(), String> {
+        if release {
+            self.retire_compiler_files(row)?;
+        }
         // The operation directory owns both its result and the exact streams it
         // references. Unknown results keep that directory's recovery protection.
         let known = verified_state::terminal(&observation(&self.original, row)?);
@@ -371,7 +400,6 @@ impl Operation {
             known,
             json!({"kind":"project-operation", "operation":row.operation, "terminal":known}),
             &[],
-        )?;
-        Ok(reference)
+        )
     }
 }
