@@ -1,6 +1,11 @@
+#![allow(unexpected_cfgs)]
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_judge_projects::evidence_query::{check_collection, read_results};
+#[cfg(not(verus_keep_ghost))]
 use serde_json::json;
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn result_queries_keep_the_native_wire_shape_and_outcome() {
     let mut raw = json!({"plan":"p", "tests":{"test:t":"passed"}, "selected":["test:t"],
@@ -31,6 +36,7 @@ fn result_queries_keep_the_native_wire_shape_and_outcome() {
     assert!(read_results(raw.to_string().as_bytes()).is_err());
 }
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn result_query_checks_executed_and_blocked_operations() {
     let operation = json!({"operation":"compile","status":"passed","receipt":null,"error":null});
@@ -56,12 +62,14 @@ fn result_query_checks_executed_and_blocked_operations() {
     );
 }
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn incomplete_collection_query_is_rejected_before_reading_the_checkout() {
     let error = check_collection(std::path::Path::new("."), b"{}".as_slice()).unwrap_err();
     assert!(error.contains("missing field"));
 }
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn collection_accepts_only_the_jobs_and_originals_bound_by_inputs() {
     use chrono_judge_projects::{evidence_query::composed_unit_inputs, wire::sha256};
@@ -155,4 +163,20 @@ fn collection_accepts_only_the_jobs_and_originals_bound_by_inputs() {
     }
     assert!(check(&receipt, effective("aggregate"), "unit_other", false).is_err());
     assert!(check(&receipt, effective("aggregate"), "unit_setup", true).is_err());
+}
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn composition_binds_both_job_names(unit: &str, collector: &str)
+    requires unit@ != collector@,
+{
+    use crate::state::evidence_query::jobs_match;
+    let same = jobs_match(Some(unit), Some(collector), unit, collector);
+    let reversed = jobs_match(Some(collector), Some(unit), unit, collector);
+    let missing = jobs_match(None, Some(collector), unit, collector);
+    assert(same && !reversed && !missing);
+}
 }

@@ -14,6 +14,13 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A projection carries a unit job and its collecting job in that order.
+pub fn jobs_match(unit: Option<&str>, collector: Option<&str>, source: &str, destination: &str) -> (ok: bool)
+    ensures ok == ((unit matches Some(u) && u@ == source@)
+        && (collector matches Some(c) && c@ == destination@))
+{
+    matches!(unit, Some(u) if u == source) && matches!(collector, Some(c) if c == destination)
+}
 /// Complete project evidence requires every selected test and every reported operation to pass.
 pub(crate) fn report_passed<R, O>(
     executed: &[OperationRow<R, O>], blocked: usize, selected: &[String], tests: &BTreeMap<String, String>,
@@ -241,7 +248,12 @@ pub fn composed_unit_inputs(
         let unit_env = &unit["retained"][endpoint]["environment"];
         let collected_env = &collection["retained"][endpoint]["environment"];
         if unit_env.get("GITHUB_JOB") != collected_env.get("GITHUB_JOB") {
-            if unit_env["GITHUB_JOB"] != job || collected_env["GITHUB_JOB"] != collector {
+            if !jobs_match(
+                unit_env["GITHUB_JOB"].as_str(),
+                collected_env["GITHUB_JOB"].as_str(),
+                job,
+                collector,
+            ) {
                 return Err(format!("{error}: retained job projection differs"));
             }
             for field in ["environment", "inherited"] {
