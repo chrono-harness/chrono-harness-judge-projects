@@ -1190,14 +1190,10 @@ fn validate_unit_report(
         transport,
         native_registry.as_ref(),
     )?;
-    let project = |inputs: &Value| {
-        registrations.evidence(
-            declaration_root,
-            &top_request,
-            json!({
-                "mode":"unit", "supplied_view":supplied_view, "effective_inputs":inputs
-            }),
-        )
+    let unit_evidence = |inputs: &Value| {
+        json!({
+            "mode":"unit", "supplied_view":supplied_view, "effective_inputs":inputs
+        })
     };
     let unit_impact = if let Some(native) = &native_registry {
         let view = native
@@ -1211,7 +1207,11 @@ fn validate_unit_report(
             view,
         )?)
     } else {
-        let expected = project(current_effective)?;
+        let expected = registrations.evidence(
+            declaration_root,
+            &top_request,
+            unit_evidence(current_effective),
+        )?;
         if effective == expected {
             None
         } else {
@@ -1229,7 +1229,13 @@ fn validate_unit_report(
             )?;
             // Registration checks the unit's claimed identity against every reconstructed
             // endpoint field before it calculates the unit projection.
-            if effective != project(&restored)? {
+            let mut original = unit_evidence(&restored);
+            if req.impact.get("inventory_sha256").is_some() {
+                original["include_impact"] = json!(true);
+            }
+            let verified =
+                registrations.evidence_reply(declaration_root, &top_request, original)?;
+            if verified["effective_inputs"] != effective {
                 return Err(
                     "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
                         .into(),
@@ -1239,6 +1245,19 @@ fn validate_unit_report(
                 &req.impact,
                 current_effective,
                 &restored,
+                || {
+                    let views = verified
+                        .get("impact_views")
+                        .filter(|v| v.is_object())
+                        .ok_or("E_COLLECTION_INPUT: original Filemap view missing")?;
+                    let source = json!({"request_id":top_request.request_id,"commits":[top_request.base.commit,top_request.candidate.commit],"impact_views":views});
+                    local_registry.native_filemap_impact(
+                        declaration_root,
+                        current,
+                        &top_request.request_id,
+                        &source,
+                    )
+                },
             )?)
         }
     };

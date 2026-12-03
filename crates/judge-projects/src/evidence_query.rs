@@ -395,7 +395,12 @@ pub fn composed_unit_impact(
     impact: &Value,
     collected: &Value,
     unit: &Value,
+    replay_scoped: impl FnOnce() -> Result<Value, String>,
 ) -> Result<Value, String> {
+    // A scoped witness hashes records that can be absent from its visible graph.
+    if impact.get("inventory_sha256").is_some() {
+        return replay_scoped();
+    }
     let mut expected = impact.clone();
     let record = "/records/config/environment/GITHUB_JOB";
     for endpoint in ["base", "candidate"] {

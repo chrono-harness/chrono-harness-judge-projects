@@ -333,13 +333,15 @@
       "behavior": "使用固定 CI 采集回执绑定每个单元的报告、输入对、作业与平台，在已登记的 Git 端点重建原生配置和影响范围，核对该平台实际执行的 runner、判官、工具和操作。完成后的复验采用同一合同。",
       "acceptance": [
         "Linux 单元和 macOS 单元可汇总到同一固定候选，每个平台的工具摘要与实际执行回执相符。",
-        "原件、作业、配置、工具摘要或登记范围错配时拒绝汇总。"
+        "原件、作业、配置、工具摘要或登记范围错配时拒绝汇总。",
+        "同平台多作业组合的 scoped 报告由 Filemap 按固定端点和已核实的原作业环境重算。即使受影响记录省略作业字段，完整清单摘要也必须与原件相符。"
       ],
       "requires": [
         "judge-projects/proof-input-receipts"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163"
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/167"
       ]
     }
   ],
