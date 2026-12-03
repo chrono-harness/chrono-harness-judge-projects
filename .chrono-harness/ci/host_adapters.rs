@@ -488,7 +488,7 @@ mod native {
 #[test]
 fn hosted_installer_selects_verified_component_paths() {
     let installer = deployed_ci_installer();
-    assert!(installer.contains(r#""$manager" install "http:$tool""#));
+    assert!(installer.contains("CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci"));
     assert!(
         installer
             .contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap")
