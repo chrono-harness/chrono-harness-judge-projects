@@ -10,6 +10,8 @@
 
 跨平台 CI 汇总从已登记的采集回执取得单元、作业、报告和输入对，再核对原平台的固定工具。首次汇总与 `check-collection-v1` 复验都需要 Registration 的 `native-unit-view-v1` 和 Filemap 的 `native-impact-v1`。使用原生采集的集合按平台保存工具，例如可分别在 `tools["linux-x86_64"]["bash"]` 与 `tools["macos-aarch64"]["bash"]` 查到该次作业实际执行的摘要。[跨平台验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163)
 
+同平台 CI 组合多个作业时，scoped Filemap 报告包含完整登记清单的摘要。Projects 核实各作业的组合回执后，使用上述两个命令按原作业环境重算完整摘要和受影响记录。[书库验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/167)
+
 本仓从已合入 dev 的预发布标签构建 Linux x86_64 和 macOS arm64 的命令，正式标签指向 main。每个发行附两个二进制和 SHA256SUMS。各平台在上传前运行项目配对查询并验证错误输入的退出码。
 
 工作流判官使用以下两个项目证据查询。两者从标准输入读取一个 JSON 对象，错误原因写入 stderr 并退出 2。

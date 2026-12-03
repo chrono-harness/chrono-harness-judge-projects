@@ -236,8 +236,12 @@ impl Registry {
         root: &Path,
         request: &Request,
         native_request_id: &str,
-        native_view: &Value,
+        native: &Self,
     ) -> Result<Value, String> {
+        let native_view = native
+            .impact_views
+            .as_ref()
+            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
         let binding = self.judges()["judges"]
             .as_array()
             .and_then(|rows| rows.iter().find(|j| j["id"] == "filemap"))

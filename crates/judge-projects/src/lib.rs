@@ -1200,15 +1200,11 @@ fn validate_unit_report(
         )
     };
     let unit_impact = if let Some(native) = &native_registry {
-        let view = native
-            .impact_views
-            .as_ref()
-            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
         Some(local_registry.native_filemap_impact(
             declaration_root,
             current,
             &top_request.request_id,
-            view,
+            native,
         )?)
     } else {
         let expected = project(current_effective)?;
@@ -1239,6 +1235,23 @@ fn validate_unit_report(
                 &req.impact,
                 current_effective,
                 &restored,
+                || {
+                    let source = local_registry.native_unit(
+                        declaration_root,
+                        &top_request,
+                        report,
+                        &top_request.observations["git_facts"]["selection"],
+                        supplied_view,
+                        artifacts,
+                        transport,
+                    )?;
+                    local_registry.native_filemap_impact(
+                        declaration_root,
+                        current,
+                        &top_request.request_id,
+                        &source,
+                    )
+                },
             )?)
         }
     };

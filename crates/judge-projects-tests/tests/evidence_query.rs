@@ -193,7 +193,9 @@ fn filemap_projection_keeps_the_source_path_targets_and_business_provenance() {
     };
     let impact = |job| json!({"records":{(key):record(job),"business":{"value":"fixed"}},"tests":["compiler"]});
     let project = |v: &serde_json::Value| {
-        composed_unit_impact(v, &inputs("aggregate"), &inputs("unit_copier"))
+        composed_unit_impact(v, &inputs("aggregate"), &inputs("unit_copier"), || {
+            panic!("full inventories project their explicit job record")
+        })
     };
     assert_eq!(
         project(&impact("aggregate")).unwrap(),
@@ -209,6 +211,23 @@ fn filemap_projection_keeps_the_source_path_targets_and_business_provenance() {
     assert_eq!(
         project(&json!({"records":{},"tests":["compiler"]})).unwrap(),
         json!({"records":{},"tests":["compiler"]})
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scoped_composition_replays_the_inventory_even_when_no_job_record_is_visible() {
+    use chrono_judge_projects::evidence_query::composed_unit_impact;
+    let collected = json!({"inventory_sha256":"collector", "records":{}});
+    let original = json!({"inventory_sha256":"unit", "records":{}});
+    let unused = serde_json::Value::Null;
+    let replayed =
+        composed_unit_impact(&collected, &unused, &unused, || Ok(original.clone())).unwrap();
+    assert_eq!(replayed, original);
+    assert_ne!(replayed, collected);
+    assert_eq!(
+        composed_unit_impact(&collected, &unused, &unused, || Err("replay failed".into())),
+        Err("replay failed".into())
     );
 }
 
