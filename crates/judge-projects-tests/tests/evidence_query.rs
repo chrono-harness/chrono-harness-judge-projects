@@ -180,3 +180,32 @@ fn composition_binds_both_job_names(unit: &str, collector: &str)
     assert(same && !reversed && !missing);
 }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn filemap_projection_keeps_the_source_path_targets_and_business_provenance() {
+    use chrono_judge_projects::evidence_query::composed_unit_impact;
+    let inputs = |job| json!({"endpoints":{"base":{"environment":{}},"candidate":{"environment":{"GITHUB_JOB":job}}}});
+    let key = "/records/config/environment/GITHUB_JOB";
+    let record = |job| {
+        json!({"base":null,"candidate":{"path":"platform.json","targets":["environment:GITHUB_JOB"],
+        "value":{"effective":job,"inherit":true,"value":null}}})
+    };
+    let impact = |job| json!({"records":{(key):record(job),"business":{"value":"fixed"}},"tests":["compiler"]});
+    let project = |v| composed_unit_impact(v, &inputs("aggregate"), &inputs("unit_copier"));
+    assert_eq!(
+        project(&impact("aggregate")).unwrap(),
+        impact("unit_copier")
+    );
+    assert!(project(&impact("unexpected")).is_err());
+    let mut declared = impact("aggregate");
+    declared["records"][key]["candidate"]["value"]["value"] = json!("fixed");
+    assert!(project(&declared).is_err());
+    let mut changed = impact("unit_copier");
+    changed["records"][key]["candidate"]["path"] = json!("other.json");
+    assert_ne!(project(&impact("aggregate")).unwrap(), changed);
+    assert_eq!(
+        project(&json!({"records":{},"tests":["compiler"]})).unwrap(),
+        json!({"records":{},"tests":["compiler"]})
+    );
+}
