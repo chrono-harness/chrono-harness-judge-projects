@@ -211,3 +211,111 @@ fn filemap_projection_keeps_the_source_path_targets_and_business_provenance() {
         json!({"records":{},"tests":["compiler"]})
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_collection_requires_the_prepared_gather_and_exact_manifest() {
+    use chrono_judge_projects::{evidence_query::native_collection_sources, wire::sha256};
+    use serde_json::Value;
+    let scope = json!({"kind":"collect","manifest":"collection/manifest"});
+    let manifest = json!({"path":"preparation/manifest","sha256":sha256(b"manifest")});
+    let source = json!({"unit":"linux"});
+    let gather = json!({"schema":"chrono-ci-gather/v1","error":null,"storage_error":null,
+        "result":{"status":"gathered-unjudged","base":"first","candidate":"second",
+        "manifest_path":"collection/manifest","manifest_sha256":manifest["sha256"],"manifest_original":manifest,
+        "native_input_sources":[source]}});
+    let run = |gather: &Value, registered: bool, corrupt: bool| {
+        let gather_bytes = serde_json::to_vec(gather).unwrap();
+        let gathered = json!({"path":"gather","sha256":sha256(&gather_bytes)});
+        let ci = serde_json::to_vec(&json!({"schema":"chrono-ci-inputs/v1","base":"first",
+            "candidate":"second", "scope":scope,"gather":gathered,"manifest":manifest}))
+        .unwrap();
+        let ci_digest = sha256(&ci);
+        let mut originals = vec![json!({"path":"ci","sha256":ci_digest}), manifest.clone()];
+        if registered {
+            originals.push(gathered);
+        }
+        let observations = json!({"preparation":{"result":{"source":"ci","base":"first","candidate":"second","scope":scope,
+            "evidence":{"report_path":"ci","report_sha256":ci_digest},"originals":originals}}});
+        native_collection_sources(
+            &observations,
+            "collection/manifest",
+            manifest["sha256"].as_str().unwrap(),
+            |p| match p {
+                "ci" => Ok(ci.clone()),
+                "gather" if !corrupt => Ok(gather_bytes.clone()),
+                _ => Ok(Vec::new()),
+            },
+        )
+    };
+    assert_eq!(run(&gather, true, false).unwrap(), Some(vec![source]));
+    assert!(run(&gather, false, false).is_err());
+    assert!(run(&gather, true, true).is_err());
+    for pointer in [
+        "/result/candidate",
+        "/result/manifest_sha256",
+        "/result/manifest_path",
+        "/result/status",
+        "/storage_error",
+    ] {
+        let mut changed = gather.clone();
+        *changed.pointer_mut(pointer).unwrap() = json!("different");
+        assert!(run(&changed, true, false).is_err(), "{pointer}");
+    }
+    let mut simple = gather;
+    simple["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("native_input_sources");
+    assert_eq!(run(&simple, true, false).unwrap(), None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_unit_matches_the_report_pair_job_and_platform_from_the_registered_gather() {
+    use chrono_judge_projects::{evidence_query::native_unit_source, wire::sha256};
+    use serde_json::Value;
+    let pair = json!({"path":"unit/inputs","sha256":sha256(b"fixed unit inputs")});
+    let selection = json!({"platform":"linux-x86_64","config_path":"linux.json"});
+    let transport = json!({"source_directory":"unit/","directory":"download/"});
+    let source = json!({"unit":"linux","job":"unit_linux","pair":pair,"selection":selection,
+        "report":{"path":"download/check.json","sha256":sha256(b"native report")},"transport":transport});
+    let raw = serde_json::to_vec(&json!({"retained_inputs":"unit/inputs"})).unwrap();
+    let report = json!({"artifacts":{"unit/inputs":pair},"request":{"observations":{"git_facts":{"selection":selection},
+        "preparation":{"result":{"source":"ci","scope":{"kind":"unit","unit":"linux"},"context":{"raw":raw}},
+        "environment":{"effective":{"GITHUB_JOB":sha256(b"unit_linux")}},"selection":selection}}}});
+    let check = |sources: &[Value], report: &Value| {
+        native_unit_source(
+            sources,
+            "linux",
+            "download/check.json",
+            &sha256(b"native report"),
+            &transport,
+            report,
+        )
+        .map(|r| r["selection"].clone())
+    };
+    assert_eq!(
+        check(std::slice::from_ref(&source), &report).unwrap(),
+        selection
+    );
+    assert!(check(&[source.clone(), source.clone()], &report).is_err());
+    for pointer in [
+        "/report/path",
+        "/report/sha256",
+        "/pair/sha256",
+        "/pair/path",
+        "/transport/directory",
+        "/job",
+        "/selection/config_path",
+        "/selection/platform",
+    ] {
+        let mut changed = source.clone();
+        *changed.pointer_mut(pointer).unwrap() = json!("different");
+        assert!(check(&[changed], &report).is_err(), "{pointer}");
+    }
+    let mut changed = report;
+    changed["request"]["observations"]["preparation"]["selection"]["platform"] =
+        json!("macos-aarch64");
+    assert!(check(&[source], &changed).is_err());
+}

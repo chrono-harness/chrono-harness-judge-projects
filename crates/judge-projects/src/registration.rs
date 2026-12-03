@@ -72,6 +72,7 @@ pub(crate) struct Registry {
     pub downstream: bool,
     pub scheduling: Result<Option<Scheduling>, String>,
     pub effective_inputs: Option<Result<Value, String>>,
+    pub impact_views: Option<Value>,
     view: Value,
 }
 
@@ -230,6 +231,83 @@ impl Registry {
         Ok(())
     }
 
+    pub fn native_filemap_impact(
+        &self,
+        root: &Path,
+        request: &Request,
+        native_request_id: &str,
+        native_view: &Value,
+    ) -> Result<Value, String> {
+        let binding = self.judges()["judges"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|j| j["id"] == "filemap"))
+            .ok_or("E_COLLECTION_INPUT: registered Filemap judge missing")?;
+        let path = crate::wire::resolve_program(
+            root,
+            binding["executable"].as_str().ok_or("Filemap executable")?,
+            None,
+        )?;
+        if binding["sha256"] != crate::wire::file_identity(&path)?.0 {
+            return Err("E_COLLECTION_INPUT: local Filemap executable digest differs".into());
+        }
+        let result = query(
+            root,
+            &path,
+            "native-impact-v1",
+            &json!({"request":request,"native_request_id":native_request_id,"registration":native_view}),
+        )?;
+        result
+            .get("impact")
+            .filter(|v| v.is_object())
+            .cloned()
+            .ok_or_else(|| "E_COLLECTION_INPUT: native Filemap impact missing".into())
+    }
+    pub fn native_unit(
+        &self,
+        root: &Path,
+        request: &Request,
+        report: &Value,
+        selection: &Value,
+        supplied_view: &Value,
+        artifacts: &Value,
+        transport: Option<&crate::wire::ArtifactTransport>,
+    ) -> Result<Self, String> {
+        let program = installed(root, self.config())?;
+        let reply = query(
+            root,
+            &program,
+            "native-unit-view-v1",
+            &json!({
+                "projection":"projects",
+                "request": request, "supplied_view": supplied_view, "effective_inputs": report["effective_inputs"],
+                "source_selection": selection, "source_binding": request.observations["git_facts"]["binding"],
+                "artifacts": artifacts, "transport": transport
+            }),
+        )?;
+        if reply["request_id"] != request.request_id
+            || reply["commits"] != json!([request.base.commit, request.candidate.commit])
+        {
+            return Err(
+                "E_COLLECTION_INPUT: native registration result has a different request or range"
+                    .into(),
+            );
+        }
+        let mut unit: Registry =
+            serde_json::from_value(reply["view"].clone()).map_err(|e| e.to_string())?;
+        if reply["effective_inputs"] != report["effective_inputs"] {
+            return Err("E_COLLECTION_INPUT: original native effective inputs differ".into());
+        }
+        unit.effective_inputs = Some(Ok(reply["effective_inputs"].clone()));
+        let impact = reply
+            .get("impact_views")
+            .filter(|v| v.is_object())
+            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
+        unit.impact_views = Some(
+            json!({"request_id":reply["request_id"],"commits":reply["commits"],"impact_views":impact}),
+        );
+        unit.validate_documents()?;
+        Ok(unit)
+    }
     pub fn evidence(&self, root: &Path, req: &Request, evidence: Value) -> Result<Value, String> {
         let program = installed(root, self.config())?;
         let launch_directory;
