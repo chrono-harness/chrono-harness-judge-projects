@@ -22,6 +22,24 @@ pub(crate) fn has_text(value: Option<&str>, expected: &str) -> (same: bool)
     }
 }
 
+/// The OS may report the worktree symlink as the running executable.
+pub(crate) fn retained_runner_image(
+    existing_match: bool, same_registered_entry: bool, image: Option<&str>, resolved: &str,
+    configured_sha256: Option<&str>, process_sha256: &str,
+) -> (valid: bool)
+    ensures valid == match image {
+        None => existing_match,
+        Some(target) => target@ == resolved@ && (existing_match ||
+            (same_registered_entry && field_text(configured_sha256) == Some(process_sha256@))),
+    },
+{
+    match image {
+        None => existing_match,
+        Some(target) => target == resolved && (existing_match ||
+            (same_registered_entry && has_text(configured_sha256, process_sha256))),
+    }
+}
+
 pub(crate) fn selected_assertion_plan<'a, P>(
     selected: &'a std::collections::BTreeMap<String, P>, test: &String,
 ) -> (plan: Option<&'a P>)
@@ -1493,12 +1511,23 @@ fn validate_original_entry(
     // A worktree-local launcher can resolve to a pinned installation outside
     // the host. Bind both the original invocation and its observed executable.
     // current_exe may also retain the literal form of a host-root alias.
-    let valid = if Path::new(resolved) == runner {
+    let existing_match = if Path::new(resolved) == runner {
         executable == runner || invocation == executable
     } else {
         invocation == runner && Path::new(resolved) == executable
     };
-    if !valid {
+    let image = entry["resolved_paths"]["paths"][0]
+        .get("executable")
+        .map(|value| value.as_str().ok_or("original runner image must be a path"))
+        .transpose()?;
+    if !retained_runner_image(
+        existing_match,
+        invocation == runner && executable == runner,
+        image,
+        resolved,
+        r.config()["runner"]["sha256"].as_str(),
+        &req.runner.sha256,
+    ) {
         return Err("E_COLLECTION_INPUT: original runner invocation differs".into());
     }
     Ok(())
