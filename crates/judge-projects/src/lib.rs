@@ -1208,36 +1208,37 @@ fn validate_unit_report(
             &top_request.request_id,
             view,
         )?)
-    } else if let expected = project(current_effective)?
-        && effective != expected
-    {
-        let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
-            .as_u64()
-            .ok_or("collection report limit")?;
-        let restored = evidence_query::composed_unit_inputs(
-            &req.observations,
-            &top_request.observations,
-            &report["artifacts"],
-            unit,
-            &effective,
-            expected,
-            |path| report_bytes(originals, path, collection_artifacts, limit),
-        )?;
-        // Registration checks the unit's claimed identity against every reconstructed
-        // endpoint field before it calculates the unit projection.
-        if effective != project(&restored)? {
-            return Err(
-                "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
-                    .into(),
-            );
-        }
-        Some(evidence_query::composed_unit_impact(
-            &req.impact,
-            current_effective,
-            &restored,
-        )?)
     } else {
-        None
+        let expected = project(current_effective)?;
+        if effective == expected {
+            None
+        } else {
+            let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
+                .as_u64()
+                .ok_or("collection report limit")?;
+            let restored = evidence_query::composed_unit_inputs(
+                &req.observations,
+                &top_request.observations,
+                &report["artifacts"],
+                unit,
+                &effective,
+                expected,
+                |path| report_bytes(originals, path, collection_artifacts, limit),
+            )?;
+            // Registration checks the unit's claimed identity against every reconstructed
+            // endpoint field before it calculates the unit projection.
+            if effective != project(&restored)? {
+                return Err(
+                    "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
+                        .into(),
+                );
+            }
+            Some(evidence_query::composed_unit_impact(
+                &req.impact,
+                current_effective,
+                &restored,
+            )?)
+        }
     };
     let unit_impact = unit_impact.as_ref().unwrap_or(&req.impact);
     let artifact_dirs: Vec<String> =
