@@ -1,3 +1,4 @@
+//! Collection uses the recorded unit evidence for the selected candidate.
 //! Read the public project execution results or verify a retained collection.
 #[cfg(verus_keep_ghost)]
 use super::{
