@@ -1035,6 +1035,7 @@ fn validate_unit_report(
             "E_COLLECTION_INPUT: retained request digest differs: {unit}"
         ));
     }
+    evidence_query::validate_unit_environment(report)?;
     if report["schema_version"] != 1
         || report["scope"] != "configured-judges"
         || report["execution_scope"] != json!({"kind":"unit","unit":unit})
@@ -1055,7 +1056,6 @@ fn validate_unit_report(
             },
         )
         || report["delta"] != json!(req.delta)
-        || report["environment"] != req.observations["environment"]
         || report["base_snapshot"] != json!(top_request.base.root)
         || report["report_path"] != top_request.observations["report_path"]
         || top_request.observations["report_path"]
@@ -1171,7 +1171,6 @@ fn validate_unit_report(
         || top_request.delta != req.delta
         || top_request.runner.sha256 != req.runner.sha256
         || top_request.observations["registry_bindings"] != req.observations["registry_bindings"]
-        || top_request.observations["environment"] != req.observations["environment"]
     {
         return Err("E_COLLECTION_INPUT: original fixed request binding differs".into());
     }
