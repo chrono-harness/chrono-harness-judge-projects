@@ -22,6 +22,24 @@ pub(crate) fn has_text(value: Option<&str>, expected: &str) -> (same: bool)
     }
 }
 
+/// The OS may report the worktree symlink as the running executable.
+pub(crate) fn retained_runner_image(
+    existing_match: bool, same_registered_entry: bool, image: Option<&str>, resolved: &str,
+    configured_sha256: Option<&str>, process_sha256: &str,
+) -> (valid: bool)
+    ensures valid == match image {
+        None => existing_match,
+        Some(target) => target@ == resolved@ && (existing_match ||
+            (same_registered_entry && field_text(configured_sha256) == Some(process_sha256@))),
+    },
+{
+    match image {
+        None => existing_match,
+        Some(target) => target == resolved && (existing_match ||
+            (same_registered_entry && has_text(configured_sha256, process_sha256))),
+    }
+}
+
 pub(crate) fn selected_assertion_plan<'a, P>(
     selected: &'a std::collections::BTreeMap<String, P>, test: &String,
 ) -> (plan: Option<&'a P>)
@@ -792,12 +810,12 @@ fn collect_reports(
                 input.unit
             ));
         }
-        let report = reader.decode::<Value>(&report_bytes)?;
-        if !transport_within_bound(&mut reader, &report, report_bytes.len(), report_limit)? {
-            return Err(
-                "full unit metadata and original streams exceed registered report bound".into(),
-            );
-        }
+        let report = read_unit_report(
+            &mut reader,
+            &report_bytes,
+            report_limit,
+            "full unit metadata and original streams exceed registered report bound",
+        )?;
         if !executable_pins(
             input.runner_sha256.as_deref(),
             input.judge_sha256.as_deref(),
@@ -1017,6 +1035,7 @@ fn validate_unit_report(
             "E_COLLECTION_INPUT: retained request digest differs: {unit}"
         ));
     }
+    evidence_query::validate_unit_environment(report)?;
     if report["schema_version"] != 1
         || report["scope"] != "configured-judges"
         || report["execution_scope"] != json!({"kind":"unit","unit":unit})
@@ -1037,7 +1056,6 @@ fn validate_unit_report(
             },
         )
         || report["delta"] != json!(req.delta)
-        || report["environment"] != req.observations["environment"]
         || report["base_snapshot"] != json!(top_request.base.root)
         || report["report_path"] != top_request.observations["report_path"]
         || top_request.observations["report_path"]
@@ -1153,7 +1171,6 @@ fn validate_unit_report(
         || top_request.delta != req.delta
         || top_request.runner.sha256 != req.runner.sha256
         || top_request.observations["registry_bindings"] != req.observations["registry_bindings"]
-        || top_request.observations["environment"] != req.observations["environment"]
     {
         return Err("E_COLLECTION_INPUT: original fixed request binding differs".into());
     }
@@ -1493,12 +1510,23 @@ fn validate_original_entry(
     // A worktree-local launcher can resolve to a pinned installation outside
     // the host. Bind both the original invocation and its observed executable.
     // current_exe may also retain the literal form of a host-root alias.
-    let valid = if Path::new(resolved) == runner {
+    let existing_match = if Path::new(resolved) == runner {
         executable == runner || invocation == executable
     } else {
         invocation == runner && Path::new(resolved) == executable
     };
-    if !valid {
+    let image = entry["resolved_paths"]["paths"][0]
+        .get("executable")
+        .map(|value| value.as_str().ok_or("original runner image must be a path"))
+        .transpose()?;
+    if !retained_runner_image(
+        existing_match,
+        invocation == runner && executable == runner,
+        image,
+        resolved,
+        r.config()["runner"]["sha256"].as_str(),
+        &req.runner.sha256,
+    ) {
         return Err("E_COLLECTION_INPUT: original runner invocation differs".into());
     }
     Ok(())
@@ -1639,14 +1667,26 @@ fn append_unit_warnings(
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn transport_within_bound(
+fn read_unit_report(
     reader: &mut runtime_session::Session,
-    report: &Value,
-    metadata_bytes: usize,
+    original: &[u8],
     limit: u64,
-) -> Result<bool, String> {
-    let bytes = reader.call(json!({"operation":"report-transport-bytes","report":report,"metadata_bytes":metadata_bytes}))?;
-    Ok(verified_state::within_collection_bound(bytes, limit))
+    bound_error: &str,
+) -> Result<Value, String> {
+    let report: Value = reader.decode(original)?;
+    let bytes = reader.call(json!({
+        "operation":"report-transport-bytes", "report":report, "metadata_bytes":original.len()
+    }))?;
+    if !verified_state::within_collection_bound(bytes, limit) {
+        return Err(bound_error.into());
+    }
+    match report.get("report_encoding") {
+        None => Ok(report),
+        Some(encoding) if encoding == "chrono-scoped-report/v1" => {
+            reader.call(json!({"operation":"expand-scoped-report","report":report}))
+        }
+        Some(_) => Err("E_COLLECTION_INPUT: unsupported report encoding".into()),
+    }
 }
 /// Revalidate the original source closure for every complete consumer, without historical execution.
 #[cfg(not(verus_keep_ghost))]
@@ -1764,10 +1804,12 @@ fn verify_completion(
         {
             return Err("E_COLLECTION_INPUT: original source bytes/address".into());
         }
-        let report = reader.decode::<Value>(&bytes)?;
-        if !transport_within_bound(&mut reader, &report, bytes.len(), limit)? {
-            return Err("original report metadata and streams exceed registered bound".into());
-        }
+        let report = read_unit_report(
+            &mut reader,
+            &bytes,
+            limit,
+            "original report metadata and streams exceed registered bound",
+        )?;
         if source["runner_sha256"] != req.runner.sha256
             || source["judge_sha256"] != report["judge_sha256"]
             || source["status"] != report["status"]

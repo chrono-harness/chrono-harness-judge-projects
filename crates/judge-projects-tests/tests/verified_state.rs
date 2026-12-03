@@ -221,6 +221,26 @@ fn registry_pairs_keep_first_match_exclusivity_and_literal_prefix<T: state::pair
 }
 
 #[cfg(verus_keep_ghost)]
+fn recorded_runner_image_requires_independent_target_and_original_pin() {
+    use state::project_dispatch::retained_runner_image;
+    let actual = "/installed/chrono-harness";
+    let elsewhere = "/other/chrono-harness";
+    let digest = "a";
+    let changed = "b";
+    proof { reveal_strlit("/installed/chrono-harness"); reveal_strlit("/other/chrono-harness");
+        reveal_strlit("a"); reveal_strlit("b"); }
+    let alias = retained_runner_image(false, true, Some(actual), actual, Some(digest), digest);
+    let old_good = retained_runner_image(true, false, None, actual, None, digest);
+    let missing = retained_runner_image(false, true, None, actual, Some(digest), digest);
+    let unpinned = retained_runner_image(false, true, Some(actual), actual, None, digest);
+    let bad_image = retained_runner_image(false, true, Some(elsewhere), actual, Some(digest), digest);
+    let wrong_pin = retained_runner_image(false, true, Some(actual), actual, Some(changed), digest);
+    let other_entry = retained_runner_image(false, false, Some(actual), actual, Some(digest), digest);
+    let conflicting = retained_runner_image(true, false, Some(elsewhere), actual, Some(digest), digest);
+    assert(alias && old_good && !missing && !unpinned && !bad_image && !wrong_pin && !other_entry && !conflicting);
+}
+
+#[cfg(verus_keep_ghost)]
 fn absent_and_unique_registry_rows<T: state::pair_checks::RegistryColumns>(table: &T, key: &[&str], row: usize)
     requires row < table.height(), state::pair_checks::matches_columns(table,row as int,key@),
         forall|i:int| 0 <= i < table.height() && i != row ==> !#[trigger] state::pair_checks::matches_columns(table,i,key@),
