@@ -125,6 +125,7 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
             &retained.artifacts,
             root,
             None,
+            None,
         )?;
         if observed != query.effective_inputs {
             return Err("collected producer retained inputs differ".into());
@@ -142,6 +143,7 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
     verify_completion(
         &mut originals,
         request,
+        current,
         &registrations,
         &query.effective_inputs,
         &query.plan,
@@ -150,6 +152,129 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
         root,
     )?;
     originals.close()
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn preparation_original(
+    prep: &Value,
+    descriptor: &Value,
+    read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Value, String> {
+    let originals = prep["originals"]
+        .as_array()
+        .ok_or("E_COLLECTION_INPUT: preparation originals missing")?;
+    let path = descriptor["path"]
+        .as_str()
+        .ok_or("E_COLLECTION_INPUT: preparation original path missing")?;
+    if !originals.contains(descriptor) {
+        return Err("E_COLLECTION_INPUT: unregistered preparation original".into());
+    }
+    let bytes = read(path)?;
+    if descriptor["sha256"] != crate::wire::sha256(&bytes) {
+        return Err("E_COLLECTION_INPUT: preparation original digest differs".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+/// Read the native job assignments retained by the registered CI input producer.
+/// Older and single-platform collections use their existing projection.
+#[cfg(not(verus_keep_ghost))]
+pub fn native_collection_sources(
+    observations: &Value,
+    manifest_path: &str,
+    manifest_sha256: &str,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Option<Vec<Value>>, String> {
+    let prep = &observations["preparation"]["result"];
+    if prep["source"] != "ci" {
+        return Ok(None);
+    }
+    let mut original = |descriptor: &Value| preparation_original(prep, descriptor, &mut read);
+    let evidence = &prep["evidence"];
+    let ci = original(&json!({"path":evidence["report_path"],"sha256":evidence["report_sha256"]}))?;
+    let Some(descriptor) = ci.get("gather") else {
+        return Ok(None);
+    };
+    let gather = original(descriptor)?;
+    let result = &gather["result"];
+    let Some(sources) = result.get("native_input_sources") else {
+        return Ok(None);
+    };
+    if ci["schema"] != "chrono-ci-inputs/v1"
+        || ci["scope"] != prep["scope"]
+        || ci["base"] != prep["base"]
+        || ci["candidate"] != prep["candidate"]
+        || gather["schema"] != "chrono-ci-gather/v1"
+        || !gather["error"].is_null()
+        || !gather["storage_error"].is_null()
+        || result["status"] != "gathered-unjudged"
+        || result["base"] != ci["base"]
+        || result["candidate"] != ci["candidate"]
+        || result["manifest_path"] != manifest_path
+        || result["manifest_sha256"] != manifest_sha256
+        || result["manifest_original"] != ci["manifest"]
+        || ci["manifest"]["sha256"] != manifest_sha256
+        || prep["originals"]
+            .as_array()
+            .is_none_or(|originals| !originals.contains(&ci["manifest"]))
+    {
+        return Err(
+            "E_COLLECTION_INPUT: native collection was produced for a different manifest or range"
+                .into(),
+        );
+    }
+    sources
+        .as_array()
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| "E_COLLECTION_INPUT: invalid native unit sources".into())
+}
+
+/// Bind a unit's platform and job to its original report, transported input pair
+/// and immutable acquisition. Both the first collection and completed replay use this entry.
+#[cfg(not(verus_keep_ghost))]
+pub fn native_unit_source<'a>(
+    sources: &'a [Value],
+    unit: &str,
+    report_path: &str,
+    report_sha256: &str,
+    transport: &Value,
+    report: &Value,
+) -> Result<&'a Value, String> {
+    let error = "E_COLLECTION_INPUT: native unit source differs";
+    let mut matches = sources.iter().filter(|row| row["unit"] == unit);
+    let source = matches.next().ok_or(error)?;
+    let pair = &source["pair"];
+    let digest = pair["sha256"]
+        .as_str()
+        .filter(|s| crate::wire::is_digest(s))
+        .ok_or(error)?;
+    let path = pair["path"].as_str().ok_or(error)?;
+    let job = source["job"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or(error)?;
+    let observations = &report["request"]["observations"];
+    let prep = &observations["preparation"];
+    let context_bytes =
+        Vec::<u8>::deserialize(&prep["result"]["context"]["raw"]).map_err(|e| e.to_string())?;
+    let context: Value = serde_json::from_slice(&context_bytes).map_err(|e| e.to_string())?;
+    if context["retained_inputs"] != path
+        || matches.next().is_some()
+        || source["report"] != json!({"path":report_path,"sha256":report_sha256})
+        || transport.is_null()
+        || source["transport"] != *transport
+        || report["artifacts"][path]["sha256"] != digest
+        || prep["result"]["scope"] != json!({"kind":"unit","unit":unit})
+        || prep["result"]["source"] != "ci"
+        || prep["environment"]["effective"]["GITHUB_JOB"] != crate::wire::sha256(job.as_bytes())
+        || source["selection"].is_null()
+        || source["selection"] != prep["selection"]
+        || source["selection"] != observations["git_facts"]["selection"]
+    {
+        return Err(format!("{error}: {unit}"));
+    }
+    Ok(source)
 }
 
 /// Restore only a recorded CI acquisition-job projection. Registration validates
@@ -166,19 +291,8 @@ pub fn composed_unit_inputs(
 ) -> Result<Value, String> {
     let error = "E_COLLECTION_INPUT: original effective inputs differ from current obligations";
     let preparation = &collection["preparation"]["result"];
-    let originals = preparation["originals"].as_array().ok_or(error)?;
-    let mut original = |descriptor: &Value| -> Result<Value, String> {
-        if !originals.contains(descriptor) {
-            return Err(format!(
-                "{error}: composition evidence is not a preparation original"
-            ));
-        }
-        let bytes = read(descriptor["path"].as_str().ok_or(error)?)?;
-        if descriptor["sha256"] != crate::wire::sha256(&bytes) {
-            return Err(format!("{error}: composition evidence digest mismatch"));
-        }
-        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
-    };
+    let mut original =
+        |descriptor: &Value| preparation_original(preparation, descriptor, &mut read);
     if preparation["source"] != "ci" || unit["preparation"]["result"]["source"] != "ci" {
         return Err(error.into());
     }

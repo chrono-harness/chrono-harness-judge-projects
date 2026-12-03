@@ -773,6 +773,12 @@ fn collect_reports(
     if !collection_manifest(&manifest.schema) {
         return Err("E_COLLECTION_INPUT: unsupported manifest schema".into());
     }
+    let native_sources = evidence_query::native_collection_sources(
+        &req.observations,
+        &manifest_path,
+        &manifest_sha256,
+        |path| report_bytes(&mut originals, path, None, report_limit),
+    )?;
     let mut seen = BTreeSet::new();
     let mut paths = BTreeSet::from([manifest_path.clone()]);
     paths.insert(report_path.to_owned());
@@ -819,8 +825,10 @@ fn collect_reports(
         if !executable_pins(
             input.runner_sha256.as_deref(),
             input.judge_sha256.as_deref(),
-            &req.runner.sha256,
-            Some(report["judge_sha256"].as_str().unwrap_or_default()),
+            report["runner"]["sha256"]
+                .as_str()
+                .ok_or("E_COLLECTION_INPUT: missing unit runner")?,
+            report["judge_sha256"].as_str(),
         ) {
             return Err(format!(
                 "E_COLLECTION_INPUT: supplied executable pin differs: {}",
@@ -832,9 +840,23 @@ fn collect_reports(
                 originals.call::<()>(json!({"operation":"check-preparation","binding":report["request"]["observations"]["preparation"],"transport":transport}))?;
             }
         }
+        let native = native_sources
+            .as_deref()
+            .map(|sources| {
+                evidence_query::native_unit_source(
+                    sources,
+                    &input.unit,
+                    &input.path,
+                    &input.sha256,
+                    &json!(input.artifacts),
+                    &report,
+                )
+            })
+            .transpose()?;
         let unit_results = validate_unit_report(
             &mut originals,
             &mut reader,
+            req,
             req,
             registrations,
             &units,
@@ -842,6 +864,7 @@ fn collect_reports(
             &required,
             &input.unit,
             &report,
+            native,
             &plan,
             effective,
             &req.candidate.root,
@@ -885,12 +908,11 @@ fn collect_reports(
             || report["request"]["candidate"]["commit"] != req.candidate.commit
             || report["request"]["candidate"]["tree"] != req.candidate.tree
             || report["request"]["base"]["tree"] != req.base.tree
-            || report["request"]["registries"]["digest"] != req.registries.digest
+            || report["request"]["registries"]["digest"] != report["registry_digest"]
             || report["request"]["context"]["sha256"] != req.context.sha256
             || report["request"]["config_path"] != req.config_path
             || report["delta"] != serde_json::to_value(&req.delta).unwrap()
             || report["candidate_tree"] != req.candidate.tree
-            || report["registry_digest"] != req.registries.digest
             || report["context_digest"] != req.context.sha256
         {
             return Err(format!(
@@ -930,6 +952,7 @@ fn collect_reports(
         merge_unit_tools(
             &mut tools,
             &report,
+            native,
             "E_COLLECTION_INPUT: conflicting original tool observations",
         )?;
         reports.push(serde_json::json!({
@@ -938,7 +961,7 @@ fn collect_reports(
             "retained_path": retained_path,
             "retained_artifacts": retained_artifacts,
             "sha256": input.sha256,
-            "runner_sha256": req.runner.sha256,
+            "runner_sha256": report["runner"]["sha256"],
             "judge_sha256": report["judge_sha256"],
             "status": status,
             "request_digest": report["request_digest"],
@@ -1011,12 +1034,14 @@ fn validate_unit_report(
     originals: &mut runtime_session::Session,
     reader: &mut runtime_session::Session,
     req: &Request,
+    current: &Request,
     registrations: &Registry,
     units: &BTreeMap<String, wire::Unit>,
     selected: &BTreeSet<String>,
     required: &[String],
     unit: &str,
     report: &Value,
+    native: Option<&Value>,
     global_plan: &Execution,
     current_effective: &Value,
     declaration_root: &Path,
@@ -1038,6 +1063,48 @@ fn validate_unit_report(
         ));
     }
     evidence_query::validate_unit_environment(report)?;
+    let resolved: Value = originals.call(
+        json!({"operation":"resolve-map","artifacts":report["artifacts"],"closure":closure}),
+    )?;
+    let artifacts = &resolved;
+    let records = report["judges"]
+        .as_array()
+        .ok_or("E_COLLECTION_INPUT: judge records missing")?;
+    let supplied_view = records
+        .iter()
+        .find(|row| row["id"] == "registration")
+        .and_then(|row| row["response"]["outputs"].get("registration_view"))
+        .ok_or(
+            "E_COLLECTION_INPUT: registration judge missing required output registration_view",
+        )?;
+    let native_registry = native
+        .map(|source| {
+            registrations.native_unit(
+                declaration_root,
+                &top_request,
+                report,
+                &source["selection"],
+                supplied_view,
+                artifacts,
+                transport,
+            )
+        })
+        .transpose()?;
+    let local_registry = registrations;
+    let registrations = native_registry.as_ref().unwrap_or(local_registry);
+    let expected_runner = if native.is_some() {
+        registrations.config()["runner"]["sha256"]
+            .as_str()
+            .ok_or("E_COLLECTION_INPUT: native runner digest missing")?
+    } else {
+        &req.runner.sha256
+    };
+    let expected_registry = if native.is_some() {
+        &top_request.registries.digest
+    } else {
+        &req.registries.digest
+    };
+
     if report["schema_version"] != 1
         || report["scope"] != "configured-judges"
         || report["execution_scope"] != json!({"kind":"unit","unit":unit})
@@ -1053,7 +1120,7 @@ fn validate_unit_report(
                 base: &req.base.commit,
                 candidate: &req.candidate.commit,
                 tree: &req.candidate.tree,
-                registry: &req.registries.digest,
+                registry: expected_registry,
                 context: &req.context.sha256,
             },
         )
@@ -1072,7 +1139,9 @@ fn validate_unit_report(
     {
         return Err("E_COLLECTION_INPUT: original report/root/run/runner summary differs".into());
     }
-    if report["runner"]["sha256"] != req.runner.sha256 || report["judge_sha256"].as_str().is_none()
+    if report["runner"]["sha256"] != expected_runner
+        || top_request.runner.sha256 != expected_runner
+        || report["judge_sha256"].as_str().is_none()
     {
         return Err(format!(
             "E_COLLECTION_INPUT: executable pins differ: {unit}"
@@ -1091,9 +1160,6 @@ fn validate_unit_report(
             "E_COLLECTION_INPUT: configured judge pins differ: {unit}"
         ));
     }
-    let records = report["judges"]
-        .as_array()
-        .ok_or("E_COLLECTION_INPUT: judge records missing")?;
     #[derive(Deserialize)]
     struct CheckedJudges {
         request: Request,
@@ -1114,27 +1180,16 @@ fn validate_unit_report(
             Ok((response.judge_id.clone(), response))
         })
         .collect::<Result<_, String>>()?;
-    let resolved: Value = originals.call(
-        json!({"operation":"resolve-map","artifacts":report["artifacts"],"closure":closure}),
-    )?;
-    let artifacts = &resolved;
 
     let effective = validate_retained_request_at(
         originals,
         &top_request,
-        registrations,
+        local_registry,
         artifacts,
         declaration_root,
         transport,
+        native_registry.as_ref(),
     )?;
-    let supplied_view = parsed
-        .get("registration")
-        .ok_or("original registration")?
-        .outputs
-        .get("registration_view")
-        .ok_or(
-            "E_COLLECTION_INPUT: registration judge missing required output registration_view",
-        )?;
     let project = |inputs: &Value| {
         registrations.evidence(
             declaration_root,
@@ -1144,35 +1199,48 @@ fn validate_unit_report(
             }),
         )
     };
-    let expected = project(current_effective)?;
-    let unit_impact = if effective != expected {
-        let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
-            .as_u64()
-            .ok_or("collection report limit")?;
-        let restored = evidence_query::composed_unit_inputs(
-            &req.observations,
-            &top_request.observations,
-            &report["artifacts"],
-            unit,
-            &effective,
-            expected,
-            |path| report_bytes(originals, path, collection_artifacts, limit),
-        )?;
-        // Registration checks the unit's claimed identity against every reconstructed
-        // endpoint field before it calculates the unit projection.
-        if effective != project(&restored)? {
-            return Err(
-                "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
-                    .into(),
-            );
-        }
-        Some(evidence_query::composed_unit_impact(
-            &req.impact,
-            current_effective,
-            &restored,
+    let unit_impact = if let Some(native) = &native_registry {
+        let view = native
+            .impact_views
+            .as_ref()
+            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
+        Some(local_registry.native_filemap_impact(
+            declaration_root,
+            current,
+            &top_request.request_id,
+            view,
         )?)
     } else {
-        None
+        let expected = project(current_effective)?;
+        if effective == expected {
+            None
+        } else {
+            let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
+                .as_u64()
+                .ok_or("collection report limit")?;
+            let restored = evidence_query::composed_unit_inputs(
+                &req.observations,
+                &top_request.observations,
+                &report["artifacts"],
+                unit,
+                &effective,
+                expected,
+                |path| report_bytes(originals, path, collection_artifacts, limit),
+            )?;
+            // Registration checks the unit's claimed identity against every reconstructed
+            // endpoint field before it calculates the unit projection.
+            if effective != project(&restored)? {
+                return Err(
+                    "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
+                        .into(),
+                );
+            }
+            Some(evidence_query::composed_unit_impact(
+                &req.impact,
+                current_effective,
+                &restored,
+            )?)
+        }
     };
     let unit_impact = unit_impact.as_ref().unwrap_or(&req.impact);
     let artifact_dirs: Vec<String> =
@@ -1203,11 +1271,12 @@ fn validate_unit_report(
         || top_request.candidate.commit != req.candidate.commit
         || top_request.candidate.tree != req.candidate.tree
         || top_request.config_path != req.config_path
-        || top_request.registries.digest != req.registries.digest
+        || &top_request.registries.digest != expected_registry
         || top_request.context.sha256 != req.context.sha256
         || top_request.delta != req.delta
-        || top_request.runner.sha256 != req.runner.sha256
-        || top_request.observations["registry_bindings"] != req.observations["registry_bindings"]
+        || (native.is_none()
+            && top_request.observations["registry_bindings"]
+                != req.observations["registry_bindings"])
     {
         return Err("E_COLLECTION_INPUT: original fixed request binding differs".into());
     }
@@ -1248,7 +1317,7 @@ fn validate_unit_report(
     .map_err(|e| format!("E_COLLECTION_INPUT: unit plan: {e}"))?;
     let routes = Routes::new(
         declaration_root,
-        registrations,
+        local_registry,
         &req.observations["environment"]["effective"],
     )?;
     routes.check(&route_plan)?;
@@ -1481,8 +1550,10 @@ fn validate_retained_request_at(
     artifacts: &Value,
     root: &Path,
     transport: Option<&wire::ArtifactTransport>,
+    native: Option<&Registry>,
 ) -> Result<Value, String> {
     let mut reader = runtime_session::Session::open(root, &r.runner(root)?, "judge-evidence-v1")?;
+    let r = native.unwrap_or(r);
     reader.call::<()>(json!({"operation":"validate-request","request":req}))?;
     let ctx: Value = reader.decode(&artifact_text(
         originals,
@@ -1517,6 +1588,13 @@ fn validate_retained_request_at(
     }
     validate_original_entry(&mut reader, req, r)?;
     reader.close()?;
+    if let Some(native) = native {
+        return native
+            .effective_inputs
+            .as_ref()
+            .ok_or("native unit effective inputs missing")?
+            .clone();
+    }
     r.evidence(
         root,
         req,
@@ -1678,8 +1756,21 @@ fn unit_tools(report: &Value) -> Result<serde_json::Map<String, Value>, String> 
 fn merge_unit_tools(
     tools: &mut serde_json::Map<String, Value>,
     report: &Value,
+    native: Option<&Value>,
     conflict: &str,
 ) -> Result<(), String> {
+    let tools = if let Some(source) = native {
+        let platform = source["selection"]["platform"]
+            .as_str()
+            .ok_or("native tool platform")?;
+        tools
+            .entry(platform)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("native tool observations")?
+    } else {
+        tools
+    };
     for (id, observation) in unit_tools(report)? {
         let previous_matches = tools.get(&id).map(|previous| previous == &observation);
         if !verified_state::consistent_observation(previous_matches) {
@@ -1731,6 +1822,7 @@ fn read_unit_report(
 fn verify_completion(
     originals: &mut runtime_session::Session,
     req: &Request,
+    current: &Request,
     r: &Registry,
     effective: &Value,
     plan: &Execution,
@@ -1809,7 +1901,7 @@ fn verify_completion(
             !executable_pins(
                 a.runner_sha256.as_deref(),
                 a.judge_sha256.as_deref(),
-                &req.runner.sha256,
+                b["runner_sha256"].as_str().unwrap_or_default(),
                 b["judge_sha256"].as_str(),
             )
         })
@@ -1819,6 +1911,12 @@ fn verify_completion(
     let limit = r.config()["execution_units"]["collection_limits"]["report_bytes"]
         .as_u64()
         .ok_or("report limit")?;
+    let native_sources = evidence_query::native_collection_sources(
+        &req.observations,
+        &completion.source,
+        &completion.source_sha256,
+        |path| report_bytes(originals, path, artifacts, limit),
+    )?;
     for source in &completion.reports {
         let unit = source["unit"].as_str().ok_or("unit")?.to_owned();
         let address = source["retained_path"]
@@ -1848,7 +1946,7 @@ fn verify_completion(
             limit,
             "original report metadata and streams exceed registered bound",
         )?;
-        if source["runner_sha256"] != req.runner.sha256
+        if source["runner_sha256"] != report["runner"]["sha256"]
             || source["judge_sha256"] != report["judge_sha256"]
             || source["status"] != report["status"]
             || source["request_digest"] != report["request_digest"]
@@ -1857,16 +1955,31 @@ fn verify_completion(
         }
         append_unit_warnings(&mut warnings, &unit, &report)?;
         let resolved: Value = originals.call(json!({"operation":"resolve-map","artifacts":source.get("retained_artifacts").unwrap_or(&json!({})),"closure":artifacts}))?;
+        let native = native_sources
+            .as_deref()
+            .map(|sources| {
+                evidence_query::native_unit_source(
+                    sources,
+                    &unit,
+                    source["path"].as_str().ok_or("original path")?,
+                    source["sha256"].as_str().ok_or("original digest")?,
+                    &source["artifacts"],
+                    &report,
+                )
+            })
+            .transpose()?;
         let verified = validate_unit_report(
             originals,
             &mut reader,
             req,
+            current,
             r,
             &units,
             &selected,
             &required,
             &unit,
             &report,
+            native,
             plan,
             effective,
             declaration_root,
@@ -1889,7 +2002,7 @@ fn verify_completion(
                 return Err("removal source conflict".into());
             }
         }
-        merge_unit_tools(&mut tools, &report, "original tool conflict")?;
+        merge_unit_tools(&mut tools, &report, native, "original tool conflict")?;
     }
     let requests = r.retirements.as_ref().map_err(Clone::clone)?;
     for retired in req.impact["retired_tests"]
