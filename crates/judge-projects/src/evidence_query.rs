@@ -213,7 +213,9 @@ pub fn native_collection_sources(
         || result["manifest_sha256"] != manifest_sha256
         || result["manifest_original"] != ci["manifest"]
         || ci["manifest"]["sha256"] != manifest_sha256
-        || !originals.contains(&ci["manifest"])
+        || prep["originals"]
+            .as_array()
+            .is_none_or(|originals| !originals.contains(&ci["manifest"]))
     {
         return Err(
             "E_COLLECTION_INPUT: native collection was produced for a different manifest or range"
