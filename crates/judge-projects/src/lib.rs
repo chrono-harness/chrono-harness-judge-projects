@@ -876,7 +876,6 @@ fn collect_reports(
         }
         append_unit_warnings(&mut warnings, &input.unit, &report)?;
         let status = report["status"].as_str().unwrap_or("");
-        evidence_query::validate_unit_environment(report)?;
         if report["schema_version"] != 1
             || report["scope"] != "configured-judges"
             || !matches!(status, "pass" | "warn")
@@ -1036,6 +1035,7 @@ fn validate_unit_report(
             "E_COLLECTION_INPUT: retained request digest differs: {unit}"
         ));
     }
+    evidence_query::validate_unit_environment(report)?;
     if report["schema_version"] != 1
         || report["scope"] != "configured-judges"
         || report["execution_scope"] != json!({"kind":"unit","unit":unit})
