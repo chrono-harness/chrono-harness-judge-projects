@@ -90,6 +90,9 @@
       "projects": ".chrono-harness/state/projects/full-context.json"
     },
     "worktree_origin": {
+      "promotions": {
+        "main": "dev"
+      },
       "retained_inputs": ".chrono-harness/state/inputs/retained.json"
     }
   }
