@@ -14,6 +14,13 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A projection carries a unit job and its collecting job in that order.
+pub fn jobs_match(unit: Option<&str>, collector: Option<&str>, source: &str, destination: &str) -> (ok: bool)
+    ensures ok == ((unit matches Some(u) && u@ == source@)
+        && (collector matches Some(c) && c@ == destination@))
+{
+    matches!(unit, Some(u) if u == source) && matches!(collector, Some(c) if c == destination)
+}
 /// Complete project evidence requires every selected test and every reported operation to pass.
 pub(crate) fn report_passed<R, O>(
     executed: &[OperationRow<R, O>], blocked: usize, selected: &[String], tests: &BTreeMap<String, String>,
@@ -143,4 +150,126 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
         root,
     )?;
     originals.close()
+}
+
+/// Restore only a recorded CI acquisition-job projection. Registration validates
+/// the returned document's complete identity against the original unit report.
+#[cfg(not(verus_keep_ghost))]
+pub fn composed_unit_inputs(
+    collection: &Value,
+    unit: &Value,
+    unit_artifacts: &Value,
+    name: &str,
+    observed: &Value,
+    mut expected: Value,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Value, String> {
+    let error = "E_COLLECTION_INPUT: original effective inputs differ from current obligations";
+    let preparation = &collection["preparation"]["result"];
+    let originals = preparation["originals"].as_array().ok_or(error)?;
+    let mut original = |descriptor: &Value| -> Result<Value, String> {
+        if !originals.contains(descriptor) {
+            return Err(format!(
+                "{error}: composition evidence is not a preparation original"
+            ));
+        }
+        let bytes = read(descriptor["path"].as_str().ok_or(error)?)?;
+        if descriptor["sha256"] != crate::wire::sha256(&bytes) {
+            return Err(format!("{error}: composition evidence digest mismatch"));
+        }
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    };
+    if preparation["source"] != "ci" || unit["preparation"]["result"]["source"] != "ci" {
+        return Err(error.into());
+    }
+    let evidence = &preparation["evidence"];
+    let ci =
+        original(&json!({"path":evidence["report_path"], "sha256":evidence["report_sha256"]}))?;
+    if ci["schema"] != "chrono-ci-inputs/v1" || ci["scope"] != preparation["scope"] {
+        return Err(format!("{error}: CI collection evidence differs"));
+    }
+    let receipt = original(&ci["input_composition"])?;
+    let pair_path = |observations: &Value| -> Result<String, String> {
+        let prep = &observations["preparation"]["result"];
+        let raw = Vec::<u8>::deserialize(&prep["context"]["raw"]).map_err(|e| e.to_string())?;
+        let context: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        context["retained_inputs"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| error.to_owned())
+    };
+    let output_path = pair_path(collection)?;
+    let output_bytes = read(&output_path)?;
+    if receipt["schema"] != "chrono-input-composition-result/v1"
+        || ci["base"] != preparation["base"]
+        || ci["candidate"] != preparation["candidate"]
+        || receipt["base"] != preparation["base"]
+        || receipt["candidate"] != preparation["candidate"]
+        || receipt["output"]
+            != json!({"path":output_path, "sha256":crate::wire::sha256(&output_bytes)})
+        || serde_json::from_slice::<Value>(&output_bytes).map_err(|e| e.to_string())?
+            != collection["retained"]
+    {
+        return Err(format!("{error}: composed endpoints or output differ"));
+    }
+    let source_path = pair_path(unit)?;
+    let digest = unit_artifacts[&source_path]["sha256"]
+        .as_str()
+        .filter(|s| crate::wire::is_digest(s))
+        .ok_or(error)?;
+    let mut sources = receipt["originals"]
+        .as_array()
+        .ok_or(error)?
+        .iter()
+        .filter(|record| record["unit_job"]["unit"] == name);
+    let source = sources.next().ok_or(error)?;
+    if sources.next().is_some()
+        || source["source"] != json!({"path":source_path, "sha256":digest})
+        || source["retained"]["sha256"] != source["source"]["sha256"]
+    {
+        return Err(format!("{error}: composed unit original differs"));
+    }
+    let job = source["unit_job"]["job"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(error)?;
+    let collector = receipt["collection_job"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(error)?;
+    for (entry, identity) in [(unit, job), (collection, collector)] {
+        if entry["preparation"]["environment"]["effective"]["GITHUB_JOB"]
+            != crate::wire::sha256(identity.as_bytes())
+        {
+            return Err(format!("{error}: CI acquisition job differs"));
+        }
+    }
+    for endpoint in ["base", "candidate"] {
+        let unit_env = &unit["retained"][endpoint]["environment"];
+        let collected_env = &collection["retained"][endpoint]["environment"];
+        if unit_env.get("GITHUB_JOB") != collected_env.get("GITHUB_JOB") {
+            if !jobs_match(
+                unit_env["GITHUB_JOB"].as_str(),
+                collected_env["GITHUB_JOB"].as_str(),
+                job,
+                collector,
+            ) {
+                return Err(format!("{error}: retained job projection differs"));
+            }
+            for field in ["environment", "inherited"] {
+                let value = &mut expected["endpoints"][endpoint][field]["GITHUB_JOB"];
+                if *value != collector
+                    || observed["endpoints"][endpoint][field]["GITHUB_JOB"] != job
+                {
+                    return Err(format!("{error}: effective job projection differs"));
+                }
+                *value = json!(job);
+            }
+        }
+    }
+    expected["identity"] = observed["identity"].clone();
+    if expected != *observed {
+        return Err(error.into());
+    }
+    Ok(expected)
 }
