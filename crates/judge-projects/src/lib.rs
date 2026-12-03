@@ -847,6 +847,7 @@ fn collect_reports(
             &req.candidate.root,
             input.artifacts.as_ref(),
             None,
+            None,
         )?;
         for (test, status) in &unit_results.tests {
             if let Some(previous) = tests.insert(test.clone(), status.clone()) {
@@ -1021,6 +1022,7 @@ fn validate_unit_report(
     declaration_root: &Path,
     transport: Option<&wire::ArtifactTransport>,
     closure: Option<&Value>,
+    collection_artifacts: Option<&Value>,
 ) -> Result<Results, String> {
     let top_request: Request = serde_json::from_value(report["request"].clone())
         .map_err(|e| format!("E_COLLECTION_INPUT: retained request: {e}"))?;
@@ -1133,10 +1135,37 @@ fn validate_unit_report(
         .ok_or(
             "E_COLLECTION_INPUT: registration judge missing required output registration_view",
         )?;
-    if effective != registrations.evidence(declaration_root,&top_request,json!({"mode":"unit","supplied_view":supplied_view,"effective_inputs":current_effective}))? {
-        return Err(
-            "E_COLLECTION_INPUT: original effective inputs differ from current obligations".into(),
-        );
+    let project = |inputs: &Value| {
+        registrations.evidence(
+            declaration_root,
+            &top_request,
+            json!({
+                "mode":"unit", "supplied_view":supplied_view, "effective_inputs":inputs
+            }),
+        )
+    };
+    let expected = project(current_effective)?;
+    if effective != expected {
+        let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
+            .as_u64()
+            .ok_or("collection report limit")?;
+        let restored = evidence_query::composed_unit_inputs(
+            &req.observations,
+            &top_request.observations,
+            &report["artifacts"],
+            unit,
+            &effective,
+            expected,
+            |path| report_bytes(originals, path, collection_artifacts, limit),
+        )?;
+        // Registration checks the unit's claimed identity against every reconstructed
+        // endpoint field before it calculates the unit projection.
+        if effective != project(&restored)? {
+            return Err(
+                "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
+                    .into(),
+            );
+        }
     }
     let artifact_dirs: Vec<String> =
         reader.call(json!({"operation":"artifact-directories","config":registrations.config()}))?;
@@ -1834,6 +1863,7 @@ fn verify_completion(
             declaration_root,
             None,
             Some(&resolved),
+            artifacts,
         )?;
         for (test, status) in verified.tests {
             tests.insert(test.clone(), status);
