@@ -192,7 +192,9 @@ fn filemap_projection_keeps_the_source_path_targets_and_business_provenance() {
         "value":{"effective":job,"inherit":true,"value":null}}})
     };
     let impact = |job| json!({"records":{(key):record(job),"business":{"value":"fixed"}},"tests":["compiler"]});
-    let project = |v| composed_unit_impact(v, &inputs("aggregate"), &inputs("unit_copier"));
+    let project = |v: &serde_json::Value| {
+        composed_unit_impact(v, &inputs("aggregate"), &inputs("unit_copier"))
+    };
     assert_eq!(
         project(&impact("aggregate")).unwrap(),
         impact("unit_copier")
