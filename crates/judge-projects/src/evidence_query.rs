@@ -51,6 +51,21 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{io::Read, path::Path};
 
+/// A unit and a collector can run in different jobs. Registration checks each
+/// entry against its own declarations and the retained candidate inputs.
+#[cfg(not(verus_keep_ghost))]
+pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
+    let entry = report["request"]["observations"]["environment"]
+        .as_object()
+        .ok_or("E_COLLECTION_INPUT: original unit environment missing")?;
+    if report["environment"].as_object() != Some(entry) {
+        return Err(
+            "E_COLLECTION_INPUT: report environment differs from original unit entry".into(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub fn read_results(input: impl Read) -> Result<Value, String> {
     let results: Results = serde_json::from_reader(input).map_err(|error| error.to_string())?;

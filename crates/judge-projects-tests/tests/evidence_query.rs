@@ -61,3 +61,18 @@ fn incomplete_collection_query_is_rejected_before_reading_the_checkout() {
     let error = check_collection(std::path::Path::new("."), b"{}".as_slice()).unwrap_err();
     assert!(error.contains("missing field"));
 }
+
+#[test]
+fn collected_report_binds_environment_to_the_unit_that_ran() {
+    use chrono_judge_projects::evidence_query::validate_unit_environment;
+    let unit =
+        json!({"effective":{"GITHUB_JOB":"setup","PATH":"/unit"},"inherited":{"FIXED":"value"}});
+    let mut report = json!({"environment":unit,"request":{"observations":{"environment":unit}}});
+    validate_unit_environment(&report).unwrap();
+    report["environment"]["effective"]["GITHUB_JOB"] = json!("aggregate");
+    assert!(validate_unit_environment(&report).is_err());
+    report["environment"] = unit;
+    report["request"]["observations"]["environment"]["inherited"]["FIXED"] = json!("changed");
+    assert!(validate_unit_environment(&report).is_err());
+    assert!(validate_unit_environment(&json!({})).is_err());
+}
