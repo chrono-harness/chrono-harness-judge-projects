@@ -326,6 +326,21 @@
         "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
         "下载该版 chrono-judge-projects-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
       ]
+    },
+    {
+      "id": "judge-projects/native-unit-collection",
+      "title": "按原生单元的平台核验跨平台汇总",
+      "behavior": "使用固定 CI 采集回执绑定每个单元的报告、输入对、作业与平台，在已登记的 Git 端点重建原生配置和影响范围，核对该平台实际执行的 runner、判官、工具和操作。完成后的复验采用同一合同。",
+      "acceptance": [
+        "Linux 单元和 macOS 单元可汇总到同一固定候选，每个平台的工具摘要与实际执行回执相符。",
+        "原件、作业、配置、工具摘要或登记范围错配时拒绝汇总。"
+      ],
+      "requires": [
+        "judge-projects/proof-input-receipts"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163"
+      ]
     }
   ],
   "deliveries": [
