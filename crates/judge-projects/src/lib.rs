@@ -792,12 +792,12 @@ fn collect_reports(
                 input.unit
             ));
         }
-        let report = reader.decode::<Value>(&report_bytes)?;
-        if !transport_within_bound(&mut reader, &report, report_bytes.len(), report_limit)? {
-            return Err(
-                "full unit metadata and original streams exceed registered report bound".into(),
-            );
-        }
+        let report = read_unit_report(
+            &mut reader,
+            &report_bytes,
+            report_limit,
+            "full unit metadata and original streams exceed registered report bound",
+        )?;
         if !executable_pins(
             input.runner_sha256.as_deref(),
             input.judge_sha256.as_deref(),
@@ -1639,14 +1639,26 @@ fn append_unit_warnings(
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn transport_within_bound(
+fn read_unit_report(
     reader: &mut runtime_session::Session,
-    report: &Value,
-    metadata_bytes: usize,
+    original: &[u8],
     limit: u64,
-) -> Result<bool, String> {
-    let bytes = reader.call(json!({"operation":"report-transport-bytes","report":report,"metadata_bytes":metadata_bytes}))?;
-    Ok(verified_state::within_collection_bound(bytes, limit))
+    bound_error: &str,
+) -> Result<Value, String> {
+    let report: Value = reader.decode(original)?;
+    let bytes = reader.call(json!({
+        "operation":"report-transport-bytes", "report":report, "metadata_bytes":original.len()
+    }))?;
+    if !verified_state::within_collection_bound(bytes, limit) {
+        return Err(bound_error.into());
+    }
+    match report.get("report_encoding") {
+        None => Ok(report),
+        Some(encoding) if encoding == "chrono-scoped-report/v1" => {
+            reader.call(json!({"operation":"expand-scoped-report","report":report}))
+        }
+        Some(_) => Err("E_COLLECTION_INPUT: unsupported report encoding".into()),
+    }
 }
 /// Revalidate the original source closure for every complete consumer, without historical execution.
 #[cfg(not(verus_keep_ghost))]
@@ -1764,10 +1776,12 @@ fn verify_completion(
         {
             return Err("E_COLLECTION_INPUT: original source bytes/address".into());
         }
-        let report = reader.decode::<Value>(&bytes)?;
-        if !transport_within_bound(&mut reader, &report, bytes.len(), limit)? {
-            return Err("original report metadata and streams exceed registered bound".into());
-        }
+        let report = read_unit_report(
+            &mut reader,
+            &bytes,
+            limit,
+            "original report metadata and streams exceed registered bound",
+        )?;
         if source["runner_sha256"] != req.runner.sha256
             || source["judge_sha256"] != report["judge_sha256"]
             || source["status"] != report["status"]
