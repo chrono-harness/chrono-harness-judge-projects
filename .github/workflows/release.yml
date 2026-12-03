@@ -63,16 +63,6 @@ jobs:
         uses: chrono-harness/chrono-harness-judge-registration@c5b0c59cbd8c8c11de01b81dd16d0a16ca5a6976
         with:
           add-to-path: 'true'
-      - name: Bind the fixed runtime commands to the project-pairs paths
-        shell: bash
-        env:
-          RUNNER_EXECUTABLE: ${{ steps.runner.outputs.executable }}
-          REGISTRATION_EXECUTABLE: ${{ steps.registration.outputs.executable }}
-        run: |
-          set -euo pipefail
-          mkdir -p .chrono-harness/bin
-          ln -s "$RUNNER_EXECUTABLE" .chrono-harness/bin/chrono-harness
-          ln -s "$REGISTRATION_EXECUTABLE" .chrono-harness/bin/chrono-judge-registration
       - name: Build and exercise the release binary
         shell: bash
         env:
@@ -84,9 +74,12 @@ jobs:
           "$CARGO_TARGET_DIR/release/chrono-judge-projects" --version
           binary="$CARGO_TARGET_DIR/release/chrono-judge-projects"
           registry='{"schema_version":2,"status":"proposed","owners":["host"],"projects":[],"scripts":[]}'
+          smoke_host=$(mktemp -d "$RUNNER_TEMP/projects-release.XXXXXXXX")
+          pushd "$smoke_host" >/dev/null
           "$binary" check-pairs-v1 <<< "{\"registry\":$registry,\"owners\":[]}"
           code=0
           "$binary" check-pairs-v1 <<< '{}' 2>"$RUNNER_TEMP/pairs-error" || code=$?
+          popd >/dev/null
           cargo run --quiet --locked --release --manifest-path crates/judge-projects-tests/Cargo.toml \
             --example release_observation -- "$code" "$RUNNER_TEMP/pairs-error"
           mkdir "$RUNNER_TEMP/dist"
