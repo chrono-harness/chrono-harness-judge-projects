@@ -1145,7 +1145,7 @@ fn validate_unit_report(
         )
     };
     let expected = project(current_effective)?;
-    if effective != expected {
+    let unit_impact = if effective != expected {
         let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
             .as_u64()
             .ok_or("collection report limit")?;
@@ -1166,7 +1166,15 @@ fn validate_unit_report(
                     .into(),
             );
         }
-    }
+        Some(evidence_query::composed_unit_impact(
+            &req.impact,
+            current_effective,
+            &restored,
+        )?)
+    } else {
+        None
+    };
+    let unit_impact = unit_impact.as_ref().unwrap_or(&req.impact);
     let artifact_dirs: Vec<String> =
         reader.call(json!({"operation":"artifact-directories","config":registrations.config()}))?;
     if top_request.observations["execution_units"] != req.observations["execution_units"]
@@ -1247,7 +1255,8 @@ fn validate_unit_report(
     let filemap = parsed
         .get("filemap")
         .ok_or("E_COLLECTION_INPUT: filemap judge missing")?;
-    if filemap.outputs.get("impact") != Some(&req.impact) || checked.request.impact != req.impact {
+    if filemap.outputs.get("impact") != Some(unit_impact) || &checked.request.impact != unit_impact
+    {
         return Err("E_COLLECTION_INPUT: original global provenance differs".into());
     }
     let workflow = parsed

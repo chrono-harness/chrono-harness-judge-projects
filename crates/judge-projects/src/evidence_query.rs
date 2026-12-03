@@ -273,3 +273,46 @@ pub fn composed_unit_inputs(
     }
     Ok(expected)
 }
+
+/// Compare Filemap's complete global provenance at the job of the retained unit.
+/// The caller has already bound the two effective input environments to the Inputs receipt.
+#[cfg(not(verus_keep_ghost))]
+pub fn composed_unit_impact(
+    impact: &Value,
+    collected: &Value,
+    unit: &Value,
+) -> Result<Value, String> {
+    let mut expected = impact.clone();
+    let record = "/records/config/environment/GITHUB_JOB";
+    for endpoint in ["base", "candidate"] {
+        let job = |inputs: &Value| {
+            inputs["endpoints"][endpoint]["environment"]["GITHUB_JOB"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let (Some(source), Some(destination)) = (job(unit), job(collected)) else {
+            continue;
+        };
+        if source == destination {
+            continue;
+        }
+        let Some(value) = expected
+            .get_mut("records")
+            .and_then(|records| records.get_mut(record))
+            .and_then(|r| r.get_mut(endpoint))
+            .and_then(|side| side.get_mut("value"))
+        else {
+            continue;
+        };
+        if value["inherit"] != true
+            || !value["value"].is_null()
+            || value["effective"] != destination
+        {
+            return Err(
+                "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs".into(),
+            );
+        }
+        value["effective"] = json!(source);
+    }
+    Ok(expected)
+}
