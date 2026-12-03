@@ -30,6 +30,9 @@ mod release_observation;
 mod impact_summary;
 
 #[cfg(verus_keep_ghost)]
+mod evidence_query;
+
+#[cfg(verus_keep_ghost)]
 mod judge_response;
 
 verus! {

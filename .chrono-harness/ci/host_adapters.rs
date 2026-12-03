@@ -71,9 +71,9 @@ pub fn deployed_tool_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "e88d4e55d8a2e37d7b3a09b9b47e84cc7d4c70eadd42c75bc650da87d953f6da"@),
+    ensures accepted == (digest@ == "e32d15cf3b54e1bac7848ee690c79f7a2620e7fcab2da380a833842d06b29f54"@),
 {
-    *digest == "e88d4e55d8a2e37d7b3a09b9b47e84cc7d4c70eadd42c75bc650da87d953f6da".to_string()
+    *digest == "e32d15cf3b54e1bac7848ee690c79f7a2620e7fcab2da380a833842d06b29f54".to_string()
 }
 
 /// Both deployed files are inputs to this proof compilation and its native test.
@@ -93,9 +93,9 @@ pub fn roadmap_repository(checkout: bool, owner_id: u64, repo_id: u64) -> (accep
 }
 /// The native caller hashes the actual UTF-8 bytes embedded above.
 pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
-    ensures accepted == (script@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@ && workflow@ == "33fc4d35223a4c69a4936514e1b9013828e243cdd9761f327ea4967a84800951"@),
+    ensures accepted == (script@ == "e658d175ae45dd926038baeea0431ed0795d752c79d3413c1fd03dc0e9703ed0"@ && workflow@ == "33fc4d35223a4c69a4936514e1b9013828e243cdd9761f327ea4967a84800951"@),
 {
-    *script == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string() && *workflow == "33fc4d35223a4c69a4936514e1b9013828e243cdd9761f327ea4967a84800951".to_string()
+    *script == "e658d175ae45dd926038baeea0431ed0795d752c79d3413c1fd03dc0e9703ed0".to_string() && *workflow == "33fc4d35223a4c69a4936514e1b9013828e243cdd9761f327ea4967a84800951".to_string()
 }
 }
 
@@ -488,7 +488,7 @@ mod native {
 #[test]
 fn hosted_installer_selects_verified_component_paths() {
     let installer = deployed_ci_installer();
-    assert!(installer.contains("CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci"));
+    assert!(installer.contains(r#""$manager" install "http:$tool""#));
     assert!(
         installer
             .contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap")
