@@ -143,6 +143,7 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
     verify_completion(
         &mut originals,
         request,
+        current,
         &registrations,
         &query.effective_inputs,
         &query.plan,

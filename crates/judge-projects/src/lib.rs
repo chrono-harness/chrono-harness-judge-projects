@@ -857,6 +857,7 @@ fn collect_reports(
             &mut originals,
             &mut reader,
             req,
+            req,
             registrations,
             &units,
             selected,
@@ -1033,6 +1034,7 @@ fn validate_unit_report(
     originals: &mut runtime_session::Session,
     reader: &mut runtime_session::Session,
     req: &Request,
+    current: &Request,
     registrations: &Registry,
     units: &BTreeMap<String, wire::Unit>,
     selected: &BTreeSet<String>,
@@ -1204,7 +1206,7 @@ fn validate_unit_report(
             .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
         Some(local_registry.native_filemap_impact(
             declaration_root,
-            req,
+            current,
             &top_request.request_id,
             view,
         )?)
@@ -1820,6 +1822,7 @@ fn read_unit_report(
 fn verify_completion(
     originals: &mut runtime_session::Session,
     req: &Request,
+    current: &Request,
     r: &Registry,
     effective: &Value,
     plan: &Execution,
@@ -1969,6 +1972,7 @@ fn verify_completion(
             originals,
             &mut reader,
             req,
+            current,
             r,
             &units,
             &selected,
