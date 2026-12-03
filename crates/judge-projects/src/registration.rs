@@ -236,12 +236,8 @@ impl Registry {
         root: &Path,
         request: &Request,
         native_request_id: &str,
-        native: &Self,
+        native_view: &Value,
     ) -> Result<Value, String> {
-        let native_view = native
-            .impact_views
-            .as_ref()
-            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
         let binding = self.judges()["judges"]
             .as_array()
             .and_then(|rows| rows.iter().find(|j| j["id"] == "filemap"))
@@ -313,6 +309,17 @@ impl Registry {
         Ok(unit)
     }
     pub fn evidence(&self, root: &Path, req: &Request, evidence: Value) -> Result<Value, String> {
+        self.evidence_reply(root, req, evidence)?
+            .get("effective_inputs")
+            .cloned()
+            .ok_or("registration effective inputs missing".into())
+    }
+    pub fn evidence_reply(
+        &self,
+        root: &Path,
+        req: &Request,
+        evidence: Value,
+    ) -> Result<Value, String> {
         let program = installed(root, self.config())?;
         let launch_directory;
         let cwd = if evidence["mode"] == "live" {
@@ -330,10 +337,7 @@ impl Registry {
         if reply["request_id"] != req.request_id {
             return Err("E_PROTOCOL: registration project evidence identity".into());
         }
-        reply
-            .get("effective_inputs")
-            .cloned()
-            .ok_or("registration effective inputs missing".into())
+        Ok(reply)
     }
 }
 
