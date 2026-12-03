@@ -235,3 +235,20 @@ fn judge_reader_closes_in_order_and_keeps_facts_on_failure() {
         (bound, (Some(9), Ok(())))
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn collected_report_binds_environment_to_the_unit_that_ran() {
+    use chrono_judge_projects::evidence_query::validate_unit_environment;
+    use serde_json::json;
+    let unit =
+        json!({"effective":{"GITHUB_JOB":"setup","PATH":"/unit"},"inherited":{"FIXED":"value"}});
+    let mut report = json!({"environment":unit,"request":{"observations":{"environment":unit}}});
+    validate_unit_environment(&report).unwrap();
+    report["environment"]["effective"]["GITHUB_JOB"] = json!("aggregate");
+    assert!(validate_unit_environment(&report).is_err());
+    report["environment"] = unit;
+    report["request"]["observations"]["environment"]["inherited"]["FIXED"] = json!("changed");
+    assert!(validate_unit_environment(&report).is_err());
+    assert!(validate_unit_environment(&json!({})).is_err());
+}
