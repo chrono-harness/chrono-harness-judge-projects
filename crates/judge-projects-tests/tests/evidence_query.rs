@@ -338,3 +338,23 @@ fn native_unit_matches_the_report_pair_job_and_platform_from_the_registered_gath
         json!("macos-aarch64");
     assert!(check(&[source], &changed).is_err());
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn retained_unit_declarations_bind_the_platform_and_effective_plan() {
+    use chrono_judge_projects::evidence_query::check_unit_declarations;
+    let platform =
+        json!({"units":{"book":{"tests":["template"]}},"report_path":"reports/book.json"});
+    let mut effective = platform.clone();
+    effective["units"]["book"]["tests"] = json!(["template", "host"]);
+    assert!(check_unit_declarations(&platform, &platform, &effective, &effective).is_ok());
+    assert!(check_unit_declarations(&platform, &platform, &platform, &platform).is_ok());
+
+    let mut stale = platform.clone();
+    stale["report_path"] = json!("other/book.json");
+    assert!(check_unit_declarations(&stale, &platform, &effective, &effective).is_err());
+    assert!(check_unit_declarations(&platform, &platform, &platform, &effective).is_err());
+    assert!(check_unit_declarations(&platform, &platform, &effective, &stale).is_err());
+    assert!(check_unit_declarations(&json!(null), &json!(null), &effective, &effective).is_err());
+    assert!(check_unit_declarations(&platform, &platform, &json!(null), &json!(null)).is_err());
+}
