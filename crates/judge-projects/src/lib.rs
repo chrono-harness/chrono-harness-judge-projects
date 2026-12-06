@@ -1264,8 +1264,13 @@ fn validate_unit_report(
     let unit_impact = unit_impact.as_ref().unwrap_or(&req.impact);
     let artifact_dirs: Vec<String> =
         reader.call(json!({"operation":"artifact-directories","config":registrations.config()}))?;
-    if top_request.observations["execution_units"] != req.observations["execution_units"]
-        || top_request.registries.base != top_request.base.root.join(".chrono-harness")
+    evidence_query::check_unit_declarations(
+        &top_request.observations["execution_units"],
+        &registrations.config()["execution_units"],
+        &checked.request.observations["execution_units"],
+        &req.observations["execution_units"],
+    )?;
+    if top_request.registries.base != top_request.base.root.join(".chrono-harness")
         || top_request.registries.candidate != top_request.candidate.root.join(".chrono-harness")
         || top_request.checkout.head != top_request.candidate.commit
         || !top_request.checkout.tracked.is_empty()

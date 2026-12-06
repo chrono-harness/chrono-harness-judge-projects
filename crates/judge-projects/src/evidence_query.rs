@@ -59,6 +59,23 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{io::Read, path::Path};
 
+/// Compare the original platform declaration and the effective declaration used for the unit plan.
+#[cfg(not(verus_keep_ghost))]
+pub fn check_unit_declarations(
+    original: &Value,
+    platform: &Value,
+    planned: &Value,
+    collected: &Value,
+) -> Result<(), String> {
+    if !original.is_object() || original != platform {
+        return Err("E_COLLECTION_INPUT: original platform unit declaration differs".into());
+    }
+    if !planned.is_object() || planned != collected {
+        return Err("E_COLLECTION_INPUT: original route unit declaration differs".into());
+    }
+    Ok(())
+}
+
 /// A unit and a collector can run in different jobs. Registration checks each
 /// entry against its own declarations and the retained candidate inputs.
 #[cfg(not(verus_keep_ghost))]
