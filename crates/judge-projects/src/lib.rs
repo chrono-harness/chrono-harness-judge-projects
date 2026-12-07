@@ -285,7 +285,7 @@ mod registration;
 #[cfg(not(verus_keep_ghost))]
 pub use receipt::Receipt;
 #[cfg(not(verus_keep_ghost))]
-use registration::Registry;
+pub use registration::Registry;
 #[cfg(not(verus_keep_ghost))]
 use routes::{Dispatch, Execution, Routes};
 #[cfg(not(verus_keep_ghost))]
@@ -1386,7 +1386,7 @@ fn validate_unit_report(
         })
         .collect();
     let declared=routes.query("unit-declarations-v1", &json!({"request":checked.request,"effective_inputs":effective,
-        "filemap":&registrations.filemap,"projects":&registrations.projects(),"test_operations":operations,"global":selected,"unit":owned}))?;
+        "filemap":&registrations.filemap,"projects":registrations.projects(),"test_operations":operations,"global":selected,"unit":owned}))?;
     if declared["request_id"] != checked.request.request_id
         || route_plan.binding != declared["binding"]
         || route.outputs.get("effective_inputs") != Some(&effective)
