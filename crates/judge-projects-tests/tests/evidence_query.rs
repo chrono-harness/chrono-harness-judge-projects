@@ -358,3 +358,37 @@ fn retained_unit_declarations_bind_the_platform_and_effective_plan() {
     assert!(check_unit_declarations(&json!(null), &json!(null), &effective, &effective).is_err());
     assert!(check_unit_declarations(&platform, &platform, &json!(null), &json!(null)).is_err());
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn project_view_uses_the_interpreted_candidate_for_root_and_fragment_operations() {
+    use chrono_judge_projects::Registry;
+
+    let root = json!({"scripts": [{"id": "root"}]});
+    let mut projected = root.clone();
+    projected["scripts"].as_array_mut().unwrap().push(json!({
+        "id": "language",
+        "actions": [{"operation": "verify.language-source"}]
+    }));
+    let mut reply = json!({
+        "config_path": "config", "filemap": {}, "definitions": {}, "bindings": {},
+        "retirements": {"Ok": {}}, "downstream": false, "scheduling": {"Ok": null},
+        "view": {"candidate": {
+            "config": {"registries": {"projects": "projects", "judges": "judges"}},
+            "judges": {}, "projects": root
+        }}
+    });
+    for candidate in [&root, &projected] {
+        reply["projects"] = candidate.clone();
+        assert_eq!(
+            Registry::from_reply(reply.clone()).unwrap().projects(),
+            candidate
+        );
+    }
+    for invalid in [json!(null), json!([])] {
+        reply["projects"] = invalid;
+        assert!(Registry::from_reply(reply.clone()).is_err());
+    }
+    reply.as_object_mut().unwrap().remove("projects");
+    assert!(Registry::from_reply(reply).is_err());
+}

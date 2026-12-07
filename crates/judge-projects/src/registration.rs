@@ -63,16 +63,18 @@ pub(crate) struct Binding {
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Deserialize)]
-pub(crate) struct Registry {
+/// Registration's interpreted project declarations and the originals bound to the request.
+pub struct Registry {
     config_path: String,
-    pub filemap: Value,
-    pub definitions: BTreeMap<String, Vec<String>>,
-    pub bindings: BTreeMap<String, Vec<Binding>>,
-    pub retirements: Result<BTreeMap<String, Option<String>>, String>,
-    pub downstream: bool,
-    pub scheduling: Result<Option<Scheduling>, String>,
-    pub effective_inputs: Option<Result<Value, String>>,
-    pub impact_views: Option<Value>,
+    projects: Value,
+    pub(crate) filemap: Value,
+    pub(crate) definitions: BTreeMap<String, Vec<String>>,
+    pub(crate) bindings: BTreeMap<String, Vec<Binding>>,
+    pub(crate) retirements: Result<BTreeMap<String, Option<String>>, String>,
+    pub(crate) downstream: bool,
+    pub(crate) scheduling: Result<Option<Scheduling>, String>,
+    pub(crate) effective_inputs: Option<Result<Value, String>>,
+    pub(crate) impact_views: Option<Value>,
     view: Value,
 }
 
@@ -193,19 +195,20 @@ fn query(root: &Path, program: &Path, operation: &str, input: &Value) -> Result<
 }
 #[cfg(not(verus_keep_ghost))]
 impl Registry {
-    pub fn runner(&self, root: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn runner(&self, root: &Path) -> Result<PathBuf, String> {
         let name = self.config()["runner"]["path"]
             .as_str()
             .ok_or("missing registered runner path")?;
         crate::wire::resolve_program(root, name, None)
     }
-    pub fn config(&self) -> &Value {
+    pub(crate) fn config(&self) -> &Value {
         &self.view["candidate"][&self.config_path]
     }
+    /// Effective root and fragment declarations for the candidate endpoint.
     pub fn projects(&self) -> &Value {
-        self.document("projects")
+        &self.projects
     }
-    pub fn judges(&self) -> &Value {
+    pub(crate) fn judges(&self) -> &Value {
         self.document("judges")
     }
     fn document(&self, id: &str) -> &Value {
@@ -214,13 +217,17 @@ impl Registry {
             .expect("validated registry path");
         &self.view["candidate"][path]
     }
-    fn validate_documents(&self) -> Result<(), String> {
-        let docs = &self.view["candidate"];
-        let config = &docs[&self.config_path];
+    /// Read the project view produced for a live or retained native request.
+    pub fn from_reply(reply: Value) -> Result<Self, String> {
+        let view: Self = serde_json::from_value(reply).map_err(|e| e.to_string())?;
+        if !view.projects.is_object() {
+            return Err("E_PROTOCOL: registration project view missing effective projects".into());
+        }
+        let documents = &view.view["candidate"];
         for field in ["judges", "projects"] {
-            if !config["registries"][field]
+            if !view.config()["registries"][field]
                 .as_str()
-                .and_then(|path| docs.get(path))
+                .and_then(|path| documents.get(path))
                 .is_some_and(Value::is_object)
             {
                 return Err(format!(
@@ -228,10 +235,10 @@ impl Registry {
                 ));
             }
         }
-        Ok(())
+        Ok(view)
     }
 
-    pub fn native_filemap_impact(
+    pub(crate) fn native_filemap_impact(
         &self,
         root: &Path,
         request: &Request,
@@ -262,7 +269,7 @@ impl Registry {
             .cloned()
             .ok_or_else(|| "E_COLLECTION_INPUT: native Filemap impact missing".into())
     }
-    pub fn native_unit(
+    pub(crate) fn native_unit(
         &self,
         root: &Path,
         request: &Request,
@@ -292,8 +299,7 @@ impl Registry {
                     .into(),
             );
         }
-        let mut unit: Registry =
-            serde_json::from_value(reply["view"].clone()).map_err(|e| e.to_string())?;
+        let mut unit = Self::from_reply(reply["view"].clone())?;
         if reply["effective_inputs"] != report["effective_inputs"] {
             return Err("E_COLLECTION_INPUT: original native effective inputs differ".into());
         }
@@ -305,16 +311,20 @@ impl Registry {
         unit.impact_views = Some(
             json!({"request_id":reply["request_id"],"commits":reply["commits"],"impact_views":impact}),
         );
-        unit.validate_documents()?;
         Ok(unit)
     }
-    pub fn evidence(&self, root: &Path, req: &Request, evidence: Value) -> Result<Value, String> {
+    pub(crate) fn evidence(
+        &self,
+        root: &Path,
+        req: &Request,
+        evidence: Value,
+    ) -> Result<Value, String> {
         self.evidence_reply(root, req, evidence)?
             .get("effective_inputs")
             .cloned()
             .ok_or("registration effective inputs missing".into())
     }
-    pub fn evidence_reply(
+    pub(crate) fn evidence_reply(
         &self,
         root: &Path,
         req: &Request,
@@ -419,9 +429,7 @@ pub(super) fn views(
                     .ok_or("invalid project registration error")?
                     .into());
             }
-            let registry: Registry = serde_json::from_value(reply).map_err(|e| e.to_string())?;
-            registry.validate_documents()?;
-            Ok(registry)
+            Registry::from_reply(reply)
         },
     )
 }
