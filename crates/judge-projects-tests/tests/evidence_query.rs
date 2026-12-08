@@ -392,3 +392,67 @@ fn project_view_uses_the_interpreted_candidate_for_root_and_fragment_operations(
     reply.as_object_mut().unwrap().remove("projects");
     assert!(Registry::from_reply(reply).is_err());
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn operation_result_streams_round_trip_through_the_runner_receipt_boundary() {
+    use chrono_judge_projects::{
+        Results,
+        evidence_query::{pack_results_with, restore_results_with},
+    };
+    let process = json!({
+        "argv":["check"], "cwd":"/fixed", "environment":{}, "environment_digest":"env",
+        "stdin_sha256":"stdin", "stdout_bytes":[255,65], "stderr_bytes":[],
+        "stdout":"�A", "stderr":"", "stdout_complete":true, "stderr_complete":false,
+        "stdout_sha256":"out", "stderr_sha256":"err", "failure":"process timed out",
+        "exit_code":137, "exit_signal":9, "owned_work_joined":true,
+        "executable":"/fixed/check", "sha256":"tool", "timeout_seconds":1800
+    });
+    let row = json!({"operation":"check","status":"error","error":"process timed out",
+        "receipt":{"plan":"plan","operation":"check","method":"method","process":process,
+        "compiler_dependency":null,"compiler_artifact":null,"digest":"original"}});
+    let results: Results = serde_json::from_value(json!({"plan":"plan","selected":["test:one"],
+        "executed":[row],"blocked":[{"operation":"next","status":"blocked","receipt":null,"error":"prior failure"}],
+        "tests":{"test:one":"failed"},"removed":{}})).unwrap();
+    let original = serde_json::to_value(&results).unwrap();
+    let full = &original["executed"][0]["receipt"]["process"];
+    let mut compact = full.clone();
+    for name in ["stdout", "stderr", "stdout_bytes", "stderr_bytes"] {
+        compact.as_object_mut().unwrap().remove(name);
+    }
+    compact["encoding"] = json!("chrono-retained-process/v2");
+    compact["stdout_zlib_hex"] = json!("mock-packed-stdout");
+    compact["stderr_zlib_hex"] = json!("mock-packed-stderr");
+    let mut calls = 0;
+    let packed = pack_results_with(&results, |actual| {
+        assert_eq!(&actual, full);
+        calls += 1;
+        Ok(compact.clone())
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(packed["executed"][0]["receipt"]["digest"], "original");
+    assert_eq!(packed["executed"][0]["receipt"]["process"], compact);
+    assert_eq!(packed["blocked"], original["blocked"]);
+    let restored = restore_results_with(packed.clone(), |mut record| {
+        assert_eq!(record["process"], compact);
+        record["process"] = full.clone();
+        Ok(record)
+    })
+    .unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), original);
+    assert!(!restored.passed());
+    let legacy = restore_results_with(original.clone(), |_| {
+        panic!("inline data is already expanded")
+    })
+    .unwrap();
+    assert_eq!(serde_json::to_value(legacy).unwrap(), original);
+    assert_eq!(
+        restore_results_with(packed, |_| Err("incorrect stream digest".into())).unwrap_err(),
+        "incorrect stream digest"
+    );
+    assert_eq!(
+        pack_results_with(&results, |_| Err("invalid process aliases".into())).unwrap_err(),
+        "invalid process aliases"
+    );
+}

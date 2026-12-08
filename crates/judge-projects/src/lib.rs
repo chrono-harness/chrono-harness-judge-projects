@@ -1426,8 +1426,10 @@ fn validate_unit_report(
             "E_COLLECTION_INPUT: unit plan binding differs: {unit}"
         ));
     }
-    let results: Results = serde_json::from_value(original_tests.clone())
-        .map_err(|e| format!("E_COLLECTION_INPUT: unit results: {e}"))?;
+    let results = evidence_query::restore_results_with(original_tests.clone(), |record| {
+        reader.call(json!({"operation":"expand-record","record":record}))
+    })
+    .map_err(|e| format!("E_COLLECTION_INPUT: unit results: {e}"))?;
     if !unit_plan_receipt(
         &results.plan,
         &route_plan.identity,
@@ -2400,18 +2402,20 @@ fn evaluate(
                 results.tests.get(replacement),
                 assigned_to_peer,
             ) {
-                response
-                    .outputs
-                    .insert("tests".into(), serde_json::to_value(&results).unwrap());
+                response.outputs.insert(
+                    "tests".into(),
+                    evidence_query::pack_results(&req.candidate.root, routes.runner(), &results)?,
+                );
                 return Err(format!(
                     "E_REQUIRED_TEST_REMOVED: replacement did not succeed: {removed}"
                 ));
             }
         }
     }
-    response
-        .outputs
-        .insert("tests".into(), serde_json::to_value(&results).unwrap());
+    response.outputs.insert(
+        "tests".into(),
+        evidence_query::pack_results(&req.candidate.root, routes.runner(), &results)?,
+    );
     let helpers = assertion_helpers(r.projects(), &plan, &results)?;
     if !helpers.is_empty() {
         response
