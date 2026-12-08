@@ -91,9 +91,86 @@ pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Convert only the receipts in operation results. Other report and receipt fields are preserved.
+#[cfg(not(verus_keep_ghost))]
+fn receipts_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
+    result
+        .as_object_mut()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.as_str() == "executed" || key.as_str() == "blocked")
+        .flat_map(|(_, rows)| rows.as_array_mut().into_iter().flatten())
+        .filter_map(|row| row.get_mut("receipt").filter(|receipt| !receipt.is_null()))
+}
+
+/// Publish a self-contained result using the Runner's lossless process encoding.
+#[cfg(not(verus_keep_ghost))]
+pub fn pack_results_with(
+    results: &Results,
+    mut compact: impl FnMut(Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let mut value = serde_json::to_value(results).map_err(|e| e.to_string())?;
+    for receipt in receipts_mut(&mut value) {
+        let process = &mut receipt["process"];
+        *process = compact(process.take())?;
+    }
+    Ok(value)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn pack_results(root: &Path, runner: &Path, results: &Results) -> Result<Value, String> {
+    let mut session = None;
+    let value = pack_results_with(results, |process| {
+        let client = match &mut session {
+            Some(client) => client,
+            slot => slot.insert(crate::runtime_session::Session::open(
+                root,
+                runner,
+                "retained-artifacts-v1",
+            )?),
+        };
+        client.call(json!({"operation":"compact-process","process":process}))
+    })?;
+    if let Some(session) = session {
+        session.close()?;
+    }
+    Ok(value)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn restore_results_with(
+    mut value: Value,
+    mut expand: impl FnMut(Value) -> Result<Value, String>,
+) -> Result<Results, String> {
+    for receipt in receipts_mut(&mut value) {
+        if receipt["process"].get("encoding").is_some() {
+            *receipt = expand(receipt.take())?;
+        }
+    }
+    serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub fn read_results(input: impl Read) -> Result<Value, String> {
-    let results: Results = serde_json::from_reader(input).map_err(|error| error.to_string())?;
+    let value = serde_json::from_reader(input).map_err(|error| error.to_string())?;
+    let mut session = None;
+    let results = restore_results_with(value, |record| {
+        let client = match &mut session {
+            Some(client) => client,
+            slot => {
+                let root = std::env::current_dir().map_err(|e| e.to_string())?;
+                slot.insert(crate::runtime_session::Session::open(
+                    &root,
+                    &crate::host_runner(&root)?,
+                    "judge-evidence-v1",
+                )?)
+            }
+        };
+        client.call(json!({"operation":"expand-record","record":record}))
+    })?;
+    if let Some(session) = session {
+        session.close()?;
+    }
     Ok(json!({"passed":results.passed(),"results":results}))
 }
 
