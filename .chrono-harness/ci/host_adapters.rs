@@ -95,9 +95,9 @@ pub fn deployed_tool_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "d458920130cb3c38dad4b08af156621859f6f3810e52b73972fb89d26c86b4b0"@),
+    ensures accepted == (digest@ == "339c16113fa612ac63717e0a5698a616da72f9c14100c81f6a218216dde9fe97"@),
 {
-    *digest == "d458920130cb3c38dad4b08af156621859f6f3810e52b73972fb89d26c86b4b0".to_string()
+    *digest == "339c16113fa612ac63717e0a5698a616da72f9c14100c81f6a218216dde9fe97".to_string()
 }
 
 /// Both deployed files are inputs to this proof compilation and its native test.
@@ -520,7 +520,8 @@ mod native {
 #[test]
 fn hosted_installer_selects_verified_component_paths() {
     let installer = deployed_ci_installer();
-    assert!(installer.contains("CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci"));
+    assert!(!installer.lines().any(|line| line.trim_start().starts_with("chrono-ci)")));
+    assert!(installer.contains(r#""$manager" -C "$mise_dir" install "http:$tool""#));
     assert!(
         installer
             .contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap")
