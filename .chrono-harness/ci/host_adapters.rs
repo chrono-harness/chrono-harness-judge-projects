@@ -135,8 +135,13 @@ mod native {
         assert_eq!(
             recipe["sources"],
             serde_json::json!([
-                "src/lib.rs", "src/evidence_query.rs", "src/verified_languages.rs",
-                "src/pair_checks.rs", "src/verified_state.rs", "src/state.rs", "src/routes.rs"
+                "src/lib.rs",
+                "src/evidence_query.rs",
+                "src/verified_languages.rs",
+                "src/pair_checks.rs",
+                "src/verified_state.rs",
+                "src/state.rs",
+                "src/routes.rs"
             ])
         );
     }
