@@ -520,7 +520,11 @@ mod native {
 #[test]
 fn hosted_installer_selects_verified_component_paths() {
     let installer = deployed_ci_installer();
-    assert!(!installer.lines().any(|line| line.trim_start().starts_with("chrono-ci)")));
+    assert!(
+        !installer
+            .lines()
+            .any(|line| line.trim_start().starts_with("chrono-ci)"))
+    );
     assert!(installer.contains(r#""$manager" -C "$mise_dir" install "http:$tool""#));
     assert!(
         installer
