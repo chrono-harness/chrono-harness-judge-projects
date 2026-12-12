@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - name: Install the fixed release verifier
         if: github.event_name == 'push'
-        uses: chrono-harness/chrono-harness-host-release@531e01eef6b09eea3406bf06dd464554a739b30b
+        uses: chrono-harness/chrono-harness-host-release@c603b7e13b1e68783812dbf737283adb542428b3
         with:
           add-to-path: 'true'
       - name: Verify release branch
@@ -55,12 +55,12 @@ jobs:
           persist-credentials: false
       - name: Install the fixed runner
         id: runner
-        uses: chrono-harness/chrono-harness-runner@224b570f9a4882f6a7d34a37643b718303cf5fb0
+        uses: chrono-harness/chrono-harness-runner@ca7b2881070b58c340aca6c7fd6575d0ddbcaf5d
         with:
           add-to-path: 'true'
       - name: Install the fixed registration judge
         id: registration
-        uses: chrono-harness/chrono-harness-judge-registration@aab5cbf6bc3b12a1c9b730817dd1420f3fef508e
+        uses: chrono-harness/chrono-harness-judge-registration@1837ee14998497b7941d3265ae1c2c918674b303
         with:
           add-to-path: 'true'
       - name: Build and exercise the release binary
