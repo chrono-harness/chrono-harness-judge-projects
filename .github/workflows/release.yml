@@ -55,12 +55,12 @@ jobs:
           persist-credentials: false
       - name: Install the fixed runner
         id: runner
-        uses: chrono-harness/chrono-harness-runner@9d28eb0c4226dcffb1519eb22464589bd72af912
+        uses: chrono-harness/chrono-harness-runner@224b570f9a4882f6a7d34a37643b718303cf5fb0
         with:
           add-to-path: 'true'
       - name: Install the fixed registration judge
         id: registration
-        uses: chrono-harness/chrono-harness-judge-registration@c5b0c59cbd8c8c11de01b81dd16d0a16ca5a6976
+        uses: chrono-harness/chrono-harness-judge-registration@aab5cbf6bc3b12a1c9b730817dd1420f3fef508e
         with:
           add-to-path: 'true'
       - name: Build and exercise the release binary
@@ -121,7 +121,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'))
     permissions:
       contents: write
-    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@764cab3cf82ddf010119792beaf3797573236ca2
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@6c734af929a8a272294110e4d040e0eea9ad5470
     with:
       binary: chrono-judge-projects
       tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
