@@ -6,7 +6,7 @@ publish = false
 autotests = false
 
 [dependencies]
-vstd = "=0.0.0-2026-11-29-0413"
+vstd = "=0.0.0-2026-12-06-0432"
 chrono-judge-projects = { path = "../judge-projects" }
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
