@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - name: Install the fixed release verifier
         if: github.event_name == 'push'
-        uses: chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f
+        uses: chrono-harness/chrono-harness-host-release@531e01eef6b09eea3406bf06dd464554a739b30b
         with:
           add-to-path: 'true'
       - name: Verify release branch
