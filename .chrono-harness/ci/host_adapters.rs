@@ -525,7 +525,7 @@ fn hosted_installer_selects_verified_component_paths() {
             .lines()
             .any(|line| line.trim_start().starts_with("chrono-ci)"))
     );
-    assert!(installer.contains(r#""$manager" -C "$mise_dir" install "http:$tool""#));
+    assert!(installer.contains(r#""$manager" install "http:$tool""#));
     assert!(
         installer
             .contains("CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap")
