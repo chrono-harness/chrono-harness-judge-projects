@@ -52,12 +52,12 @@ jobs:
           persist-credentials: false
       - name: Install the fixed runner
         id: runner
-        uses: chrono-harness/chrono-harness-runner@component-actions/stable
+        uses: chrono-harness/chrono-harness-runner@8d445645ab237202b18412e9c831715c172b6a35
         with:
           add-to-path: 'true'
       - name: Install the fixed registration judge
         id: registration
-        uses: chrono-harness/chrono-harness-judge-registration@component-actions/stable
+        uses: chrono-harness/chrono-harness-judge-registration@72fd5d590486e5092f461a4b55d04a0c96f82d95
         with:
           add-to-path: 'true'
       - name: Build and exercise the release binary
