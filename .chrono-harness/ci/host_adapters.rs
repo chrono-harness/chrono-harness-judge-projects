@@ -69,7 +69,10 @@ fn release_build_exercises_the_binary_before_upload() {
         );
     }
     assert!(steps[observation].get("if").is_none());
-    assert_eq!(steps[observation]["env"]["PLATFORM"], "${{ matrix.platform }}");
+    assert_eq!(
+        steps[observation]["env"]["PLATFORM"],
+        "${{ matrix.platform }}"
+    );
     assert_eq!(steps[upload]["with"]["path"], "${{ runner.temp }}/dist/");
     assert_eq!(steps[upload]["with"]["if-no-files-found"], "error");
 }
