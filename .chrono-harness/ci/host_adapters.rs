@@ -30,6 +30,54 @@ mod roadmap_lock {
 use roadmap_lock::{RoadmapAction, roadmap_action};
 
 verus! {
+pub fn release_workflow() -> &'static str {
+    include_str!("../../.github/workflows/release.yml")
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn release_build_exercises_the_binary_before_upload() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(release_workflow()).unwrap();
+    let steps = workflow["jobs"]["build"]["steps"].as_sequence().unwrap();
+    let upload = steps
+        .iter()
+        .position(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("actions/upload-artifact@"))
+        })
+        .expect("release artifact upload");
+    let command = "cargo run --quiet --release --locked --manifest-path crates/judge-projects-tests/Cargo.toml --example release_observation -- --build";
+    let observation = steps[..upload]
+        .iter()
+        .position(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.lines().any(|line| line.trim() == command))
+        })
+        .expect("run release observation before uploading binaries");
+    for component in ["runner", "judge-registration"] {
+        let prefix = format!("chrono-harness/chrono-harness-{component}@");
+        let pin = steps[..observation]
+            .iter()
+            .find_map(|step| step["uses"].as_str()?.strip_prefix(&prefix))
+            .expect("install the observer's dependencies");
+        assert!(
+            pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+            "expected a pinned {component} commit, got {pin}"
+        );
+    }
+    assert!(steps[observation].get("if").is_none());
+    assert_eq!(
+        steps[observation]["env"]["PLATFORM"],
+        "${{ matrix.platform }}"
+    );
+    assert_eq!(steps[upload]["with"]["path"], "${{ runner.temp }}/dist/");
+    assert_eq!(steps[upload]["with"]["if-no-files-found"], "error");
+}
+
+verus! {
 pub fn deployed_ci_installer() -> (source: &'static str) {
     include_str!("../../.chrono-harness/ci/component.json")
 }
@@ -95,9 +143,9 @@ pub fn deployed_tool_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "92d33164b15d777e837a7f4d88a514c8037cf25f54d569ef6bdd95234fe19467"@),
+    ensures accepted == (digest@ == "598cfacdabb4797ae2fa658d9743c1ae0249dd63b922b8859f4c052f58c5fb25"@),
 {
-    *digest == "92d33164b15d777e837a7f4d88a514c8037cf25f54d569ef6bdd95234fe19467".to_string()
+    *digest == "598cfacdabb4797ae2fa658d9743c1ae0249dd63b922b8859f4c052f58c5fb25".to_string()
 }
 
 /// Both deployed files are inputs to this proof compilation and its native test.

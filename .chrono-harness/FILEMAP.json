@@ -685,8 +685,8 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/judge-projects-tests/tests/verified_state.rs",
-            "operation": "verify.project-state-tests"
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.deployed-host"
           }
         ]
       }
