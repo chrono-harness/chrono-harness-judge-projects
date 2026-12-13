@@ -1701,8 +1701,10 @@ fn validate_declared_tools(
         let program = d["program"].as_str().ok_or("tool program")?;
         let argv: Vec<String> =
             serde_json::from_value(d["version_argv"].clone()).map_err(|e| e.to_string())?;
-        let checked = routes.query("retained-tool-v1",&json!({"tool":tool,"program":program,"version_argv":argv,
-            "environment":plan.environment,"root":plan.root,"expected_version":d["expected_version"]}))?;
+        let mut query = json!({"tool":tool,"program":program,"version_argv":argv,
+            "environment":plan.environment,"root":plan.root,"expected_version":d["expected_version"]});
+        evidence_query::bind_tool_consumers(&mut query, d, &plan.operations);
+        let checked = routes.query("retained-tool-v1", &query)?;
         if checked["sha256"] != tool.sha256 {
             return Err("E_TOOL_BINDING: retained routes tool identity differs".into());
         }

@@ -1,5 +1,7 @@
 # chrono-harness-judge-projects
 
+原生汇总按单元原始计划核对工具。声明 `version_requirements` 时，Projects 将该工具的全部原始要求和单元里实际使用它的操作交给 Routes 的 `retained-tool-v1`。例如只有 `verify` 需要 Python 3.11 的 `tomllib` 时，独立的 `build` 单元不受该要求影响。回放沿用原平台的版本回执、环境和摘要。
+
 执行选定项目的构建和测试并核验回执。
 
 在仓库根目录运行 `mise exec -- ./check.sh` 验证组件。Verus 版本、证明入口和参数见[项目登记](.chrono-harness/projects.json)。

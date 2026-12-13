@@ -341,6 +341,41 @@ fn native_unit_matches_the_report_pair_job_and_platform_from_the_registered_gath
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn retained_requirements_only_bind_operations_using_the_declared_tool() {
+    use chrono_judge_projects::evidence_query::bind_tool_consumers;
+    let operation = |name: &str, tool: &str| {
+        serde_json::from_value(json!({
+            "method":{"owner":"script:book","operation":name,"tool":tool,"argv":[]},
+            "predecessors":[],"timeout_seconds":10,"output_limit_bytes":1024
+        }))
+        .unwrap()
+    };
+    let operations = [
+        operation("build", "python"),
+        operation("snapshot", "git"),
+        operation("verify", "python"),
+    ];
+    let mut query = json!({"tool":"original","root":"/unit","expected_version":null});
+    let original = query.clone();
+    let mut declaration = json!({"id":"python"});
+    bind_tool_consumers(&mut query, &declaration, &operations);
+    assert_eq!(query, original);
+    declaration["version_requirements"] = json!([
+        {"consumer":"verify","feature":"tomllib","minimum":"3.11.0"},
+        {"consumer":"other","feature":"path walk","minimum":"3.12.0"}
+    ]);
+    bind_tool_consumers(&mut query, &declaration, &operations);
+    assert_eq!(query["consumers"], json!(["build", "verify"]));
+    assert_eq!(
+        query["version_requirements"],
+        declaration["version_requirements"]
+    );
+    assert_eq!(query["tool"], original["tool"]);
+    assert_eq!(query["root"], original["root"]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn retained_unit_declarations_bind_the_platform_and_effective_plan() {
     use chrono_judge_projects::evidence_query::check_unit_declarations;
     let platform =

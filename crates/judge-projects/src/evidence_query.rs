@@ -59,6 +59,23 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{io::Read, path::Path};
 
+/// Routes replays feature checks against the original unit, including shared tools.
+#[cfg(not(verus_keep_ghost))]
+pub fn bind_tool_consumers(
+    query: &mut Value,
+    declaration: &Value,
+    operations: &[crate::routes::Operation],
+) {
+    if let Some(requirements) = declaration.get("version_requirements") {
+        query["version_requirements"] = requirements.clone();
+        query["consumers"] = operations
+            .iter()
+            .filter(|op| declaration["id"] == op.method.tool)
+            .map(|op| json!(op.method.operation))
+            .collect();
+    }
+}
+
 /// Compare the original platform declaration and the effective declaration used for the unit plan.
 #[cfg(not(verus_keep_ghost))]
 pub fn check_unit_declarations(
