@@ -55,6 +55,7 @@ pub(crate) fn selected_assertion_plan<'a, P>(
     selected.get(test)
 }
 
+#[verifier::prophetic]
 pub(crate) open spec fn observed_name<'a, 'op, T, F: Fn(&'a T) -> &'op str>(
     rows: &'a [T], operation: F, i: usize, name: Seq<char>, equal: bool,
 ) -> bool {
