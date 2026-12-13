@@ -130,6 +130,7 @@ pub(crate) fn with_judge_reader<R, C, F, E, O, X>(
     out
 }
 
+#[verifier::prophetic]
 pub open spec fn judge_reader_facts<R, C, F, O>(
     observe: O, state: R, context: C, bound: bool, next: R, facts: Result<Option<F>, String>,
 ) -> bool
