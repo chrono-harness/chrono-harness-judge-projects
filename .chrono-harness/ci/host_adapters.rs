@@ -78,6 +78,16 @@ fn release_build_exercises_the_binary_before_upload() {
 }
 
 verus! {
+pub fn deployed_ci_entry() -> &'static str {
+    include_str!("install.sh")
+}
+
+pub fn accepts_ci_entry(digest: &String) -> (accepted: bool)
+    ensures accepted == (digest@ == "59058a820d621fc7238383576ccaaa99f3c8fac378a1e61eb6baeae030d51c7c"@),
+{
+    *digest == "59058a820d621fc7238383576ccaaa99f3c8fac378a1e61eb6baeae030d51c7c".to_string()
+}
+
 pub fn deployed_ci_installer() -> (source: &'static str) {
     include_str!("../../.chrono-harness/ci/component.json")
 }
@@ -328,6 +338,15 @@ mod native {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    #[test]
+    fn hosted_entry_invokes_the_registered_installer() {
+        let entry = deployed_ci_entry();
+        assert!(accepts_ci_entry(&roadmap_digest(entry)));
+        let changed = entry.replacen("component.json", "other.json", 1);
+        assert_ne!(changed, entry);
+        assert!(!accepts_ci_entry(&roadmap_digest(&changed)));
     }
 
     fn commit_oid(sha: &str) -> bool {
