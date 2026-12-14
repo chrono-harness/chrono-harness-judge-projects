@@ -130,6 +130,11 @@
   {"requirement":"judge-projects/native-unit-collection","criterion":"0065d66dfdf557e5c0684ec3d42df0dc2b462ccb","kind":"source","path":"crates/judge-projects/src/lib.rs","owner":"judge-projects"},
   {"requirement":"judge-projects/native-unit-collection","criterion":"0065d66dfdf557e5c0684ec3d42df0dc2b462ccb","kind":"test","path":"crates/judge-projects-tests/tests/evidence_query.rs","owner":"judge-projects-tests"},
   {"requirement":"judge-projects/native-unit-collection","criterion":"0065d66dfdf557e5c0684ec3d42df0dc2b462ccb","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"judge-projects/native-unit-collection","criterion":"cd9e35fc6163eb505c5066c8265ca6ad54171e70","kind":"source","path":"crates/judge-projects/src/lib.rs","owner":"judge-projects"},
+  {"requirement":"judge-projects/native-unit-collection","criterion":"cd9e35fc6163eb505c5066c8265ca6ad54171e70","kind":"source","path":"crates/judge-projects/src/evidence_query.rs","owner":"judge-projects"},
+  {"requirement":"judge-projects/native-unit-collection","criterion":"cd9e35fc6163eb505c5066c8265ca6ad54171e70","kind":"test","path":"crates/judge-projects-tests/tests/evidence_query.rs","owner":"judge-projects-tests"},
+  {"requirement":"judge-projects/native-unit-collection","criterion":"cd9e35fc6163eb505c5066c8265ca6ad54171e70","kind":"test","path":"crates/judge-projects-tests/tests/verified_state.rs","owner":"judge-projects-tests"},
+
   {"requirement":"judge-projects/native-unit-collection","criterion":"465eda226bb146e8ec55258b6b84a9e20447968b","kind":"source","path":"crates/judge-projects/src/evidence_query.rs","owner":"judge-projects"},
   {"requirement":"judge-projects/native-unit-collection","criterion":"465eda226bb146e8ec55258b6b84a9e20447968b","kind":"source","path":"crates/judge-projects/src/lib.rs","owner":"judge-projects"},
   {"requirement":"judge-projects/native-unit-collection","criterion":"465eda226bb146e8ec55258b6b84a9e20447968b","kind":"test","path":"crates/judge-projects-tests/tests/evidence_query.rs","owner":"judge-projects-tests"},
