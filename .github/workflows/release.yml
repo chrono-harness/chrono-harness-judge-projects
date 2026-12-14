@@ -57,7 +57,7 @@ jobs:
           add-to-path: 'true'
       - name: Install the fixed registration judge
         id: registration
-        uses: chrono-harness/chrono-harness-judge-registration@72fd5d590486e5092f461a4b55d04a0c96f82d95
+        uses: chrono-harness/chrono-harness-judge-registration@f6c1a49f6acc357eec315964665609165d36b42d
         with:
           add-to-path: 'true'
       - name: Build and exercise the release binary
