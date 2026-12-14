@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - name: Install the fixed runner
         id: runner
-        uses: chrono-harness/chrono-harness-runner@8d445645ab237202b18412e9c831715c172b6a35
+        uses: chrono-harness/chrono-harness-runner@14f994d5448f089b0ea9783122e9cdec1f94a2ba
         with:
           add-to-path: 'true'
       - name: Install the fixed registration judge
