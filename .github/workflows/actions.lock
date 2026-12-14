@@ -27,7 +27,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'chrono-harness/chrono-harness-host-release@dd39685f3f952db28c4d06d9a51bb68e2bae0403'
         - 'chrono-harness/chrono-harness-judge-registration@f6c1a49f6acc357eec315964665609165d36b42d'
-        - 'chrono-harness/chrono-harness-runner@8d445645ab237202b18412e9c831715c172b6a35'
+        - 'chrono-harness/chrono-harness-runner@14f994d5448f089b0ea9783122e9cdec1f94a2ba'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -125,13 +125,6 @@ dependencies:
     'chrono-harness/chrono-harness-runner@14f994d5448f089b0ea9783122e9cdec1f94a2ba':
         ref: 'component-actions/stable'
         commit: 'sha1-14f994d5448f089b0ea9783122e9cdec1f94a2ba'
-        owner_id: 359866493
-        repo_id: 1467619463
-        uses:
-            - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
-    'chrono-harness/chrono-harness-runner@8d445645ab237202b18412e9c831715c172b6a35':
-        ref: 'component-actions/stable'
-        commit: 'sha1-8d445645ab237202b18412e9c831715c172b6a35'
         owner_id: 359866493
         repo_id: 1467619463
         uses:
