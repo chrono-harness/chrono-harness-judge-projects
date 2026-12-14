@@ -71,6 +71,75 @@ fn incomplete_collection_query_is_rejected_before_reading_the_checkout() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn collected_tool_origins_preserve_managed_inputs_and_accept_system_commands() {
+    use chrono_judge_projects::validate_collected_tool_origin;
+    use std::path::Path;
+
+    let root = Path::new("/repo");
+    let unexpected_read = |_: &str| panic!("only candidate paths should use the candidate reader");
+    for program in ["bash", "/bin/bash"] {
+        assert!(
+            validate_collected_tool_origin(
+                root,
+                program,
+                Path::new("/bin/bash"),
+                None,
+                unexpected_read,
+            )
+            .is_ok()
+        );
+    }
+    assert!(
+        validate_collected_tool_origin(
+            root,
+            "bash",
+            Path::new("/bin/bash"),
+            Some(true),
+            unexpected_read,
+        )
+        .is_ok()
+    );
+    for (program, path, retained) in [
+        ("bash", "/bin/bash", Some(false)),
+        ("/bin/bash", "/other/bash", None),
+        ("bin/bash", "/bin/bash", None),
+        ("bash", "/bin/other", None),
+        ("bash", "bash", None),
+    ] {
+        assert!(
+            validate_collected_tool_origin(
+                root,
+                program,
+                Path::new(path),
+                retained,
+                unexpected_read,
+            )
+            .is_err()
+        );
+    }
+
+    let candidate = Path::new("/repo/bin/bash");
+    assert!(
+        validate_collected_tool_origin(root, "bin/bash", candidate, None, |relative| {
+            assert_eq!(relative, "bin/bash");
+            Ok(true)
+        })
+        .is_ok()
+    );
+    assert!(validate_collected_tool_origin(root, "bash", candidate, None, |_| Ok(false)).is_err());
+    let error = validate_collected_tool_origin(root, "bash", candidate, None, |_| {
+        Err("E_COLLECTION_INPUT: candidate tool bytes differ".into())
+    })
+    .unwrap_err();
+    assert_eq!(error, "E_COLLECTION_INPUT: candidate tool bytes differ");
+    assert!(
+        validate_collected_tool_origin(root, "bash", candidate, Some(false), unexpected_read)
+            .is_err()
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn collection_accepts_only_the_jobs_and_originals_bound_by_inputs() {
     use chrono_judge_projects::{evidence_query::composed_unit_inputs, wire::sha256};
     use serde_json::Value;

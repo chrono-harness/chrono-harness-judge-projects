@@ -159,16 +159,29 @@ pub(crate) fn report_identity(actual: [Option<&str>; 5], expected: UnitIdentity)
 }
 
 /// Environment declaration and effective candidate file must both bind the same tool bytes.
-pub(crate) fn tool_input<'a,F: FnOnce() -> Option<&'a str>>(path_matches: bool, declaration: Option<&str>, candidate: F, digest: &str) -> (bound: bool)
-    requires path_matches && field_text(declaration) == Some(digest@) ==> candidate.requires(()),
-    ensures (!path_matches || field_text(declaration) != Some(digest@)) ==> !bound,
-        path_matches && field_text(declaration) == Some(digest@) ==>
+pub(crate) fn tool_input<'a,F: FnOnce() -> Option<&'a str>>(declaration: Option<&str>, candidate: F, digest: &str) -> (bound: bool)
+    requires field_text(declaration) == Some(digest@) ==> candidate.requires(()),
+    ensures field_text(declaration) != Some(digest@) ==> !bound,
+        field_text(declaration) == Some(digest@) ==>
             exists|got: Option<&str>| #[trigger] candidate.ensures((),got) && bound == (field_text(got) == Some(digest@)),
 {
-    if !path_matches || !has_text(declaration,digest) { return false; }
+    if !has_text(declaration,digest) { return false; }
     let got = candidate();
     assert(candidate.ensures((),got));
     has_text(got,digest)
+}
+
+/// Only a tool outside the candidate and without a retained declaration can be a system command.
+pub(crate) fn admit_collected_tool(retained: Option<bool>, candidate: Option<bool>, system: bool) -> (admitted: bool)
+    ensures admitted == match retained {
+        Some(matches) => matches,
+        None => match candidate { Some(matches) => matches, None => system },
+    },
+{
+    match retained {
+        Some(matches) => matches,
+        None => match candidate { Some(matches) => matches, None => system },
+    }
 }
 
 pub(crate) fn source_bound(unit: Option<&str>, path: Option<&str>, digest: Option<&str>,
@@ -1708,19 +1721,13 @@ fn validate_declared_tools(
         if checked["sha256"] != tool.sha256 {
             return Err("E_TOOL_BINDING: retained routes tool identity differs".into());
         }
-        let declared_path = Path::new(program);
-        if (declared_path.is_absolute() || program.contains('/'))
-            && plan.root.join(declared_path) != tool.path
-        {
-            return Err("E_COLLECTION_INPUT: original declared tool path".into());
-        }
-        let input = r.config()["environment"]["inputs"]
+        let retained = r.config()["environment"]["inputs"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| {
+            .find(|i| plan.root.join(i["location"].as_str().unwrap()) == tool.path)
+            .map(|i| {
                 tool_input(
-                    plan.root.join(i["location"].as_str().unwrap()) == tool.path,
                     i["sha256"].as_str(),
                     || {
                         effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]
@@ -1730,34 +1737,60 @@ fn validate_declared_tools(
                     &tool.sha256,
                 )
             });
-        let registered = tool
-            .path
-            .strip_prefix(&plan.root)
-            .ok()
-            .and_then(|p| p.to_str())
-            .is_some_and(|p| {
-                r.filemap["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f["path"] == p)
-            });
-        if !input && registered {
-            let relative = tool
-                .path
-                .strip_prefix(&plan.root)
-                .map_err(|e| e.to_string())?;
-            let current: std::path::PathBuf = originals.call(json!({"operation":"checked-path","path":relative.to_str().ok_or("registered tool path")?}))?;
+        validate_collected_tool_origin(&plan.root, program, &tool.path, retained, |relative| {
+            if !r.filemap["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == relative)
+            {
+                return Ok(false);
+            }
+            let current: std::path::PathBuf =
+                originals.call(json!({"operation":"checked-path","path":relative}))?;
             if wire::sha256(&fs::read(current).map_err(|e| e.to_string())?) != tool.sha256 {
                 return Err("E_COLLECTION_INPUT: candidate tool bytes differ".into());
             }
-        }
-        if !input && !registered {
-            return Err("E_COLLECTION_INPUT: original tool input is undeclared".into());
-        }
+            Ok(true)
+        })
+        .map_err(|error| format!("{error}: {id}"))?;
     }
     Ok(())
 }
+
+/// Check the origin of a tool after Routes has validated its original observation.
+#[cfg(not(verus_keep_ghost))]
+pub fn validate_collected_tool_origin(
+    root: &Path,
+    program: &str,
+    path: &Path,
+    retained: Option<bool>,
+    verify_candidate: impl FnOnce(&str) -> Result<bool, String>,
+) -> Result<(), String> {
+    let declared = Path::new(program);
+    if (declared.is_absolute() || program.contains('/')) && root.join(declared) != path {
+        return Err("E_COLLECTION_INPUT: original declared tool path".into());
+    }
+    let candidate = if retained.is_none() {
+        path.strip_prefix(root)
+            .ok()
+            .map(|relative| verify_candidate(relative.to_str().ok_or("registered tool path")?))
+            .transpose()?
+    } else {
+        None
+    };
+    let system =
+        path.is_absolute() && (declared == path || path.file_name() == Some(declared.as_os_str()));
+    if !admit_collected_tool(retained, candidate, system) {
+        return Err(if retained.is_some() {
+            "E_COLLECTION_INPUT: original retained tool digest differs".into()
+        } else {
+            "E_COLLECTION_INPUT: original tool input is undeclared".into()
+        });
+    }
+    Ok(())
+}
+
 #[cfg(not(verus_keep_ghost))]
 fn unit_tools(report: &Value) -> Result<serde_json::Map<String, Value>, String> {
     let route = report["judges"]
