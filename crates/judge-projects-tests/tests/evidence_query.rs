@@ -341,6 +341,19 @@ fn native_unit_matches_the_report_pair_job_and_platform_from_the_registered_gath
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn collection_checks_declared_host_tool_paths() {
+    use chrono_judge_projects::evidence_query::retained_host_tool;
+    use std::path::Path;
+
+    let root = Path::new("/repo");
+    assert!(retained_host_tool(root, "/bin/bash", Path::new("/bin/bash")));
+    assert!(retained_host_tool(root, "verus", Path::new("/opt/tools/verus")));
+    assert!(!retained_host_tool(root, "/bin/bash", Path::new("/other/bash")));
+    assert!(!retained_host_tool(root, "verus", Path::new("/repo/verus")));
+    assert!(!retained_host_tool(root, "verus", Path::new("/opt/tools/rustc")));
+}
+
+#[test]
 fn retained_requirements_only_bind_operations_using_the_declared_tool() {
     use chrono_judge_projects::evidence_query::bind_tool_consumers;
     let operation = |name: &str, tool: &str| {

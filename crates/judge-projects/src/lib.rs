@@ -1718,42 +1718,38 @@ fn validate_declared_tools(
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| {
-                tool_input(
-                    plan.root.join(i["location"].as_str().unwrap()) == tool.path,
-                    i["sha256"].as_str(),
-                    || {
-                        effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]
-                                ["sha256"]
-                                .as_str()
-                    },
-                    &tool.sha256,
-                )
-            });
-        let registered = tool
-            .path
-            .strip_prefix(&plan.root)
-            .ok()
-            .and_then(|p| p.to_str())
-            .is_some_and(|p| {
-                r.filemap["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f["path"] == p)
-            });
-        if !input && registered {
-            let relative = tool
-                .path
-                .strip_prefix(&plan.root)
-                .map_err(|e| e.to_string())?;
-            let current: std::path::PathBuf = originals.call(json!({"operation":"checked-path","path":relative.to_str().ok_or("registered tool path")?}))?;
+            .find(|i| plan.root.join(i["location"].as_str().unwrap()) == tool.path);
+        if let Some(i) = input {
+            if !tool_input(
+                true,
+                i["sha256"].as_str(),
+                || {
+                    effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]
+                        ["sha256"]
+                        .as_str()
+                },
+                &tool.sha256,
+            ) {
+                return Err(format!("E_COLLECTION_INPUT: original tool input digest differs: {id}"));
+            }
+            continue;
+        }
+        if let Ok(relative) = tool.path.strip_prefix(&plan.root) {
+            let relative = relative.to_str().ok_or("registered tool path")?;
+            let registered = r.filemap["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == relative);
+            if !registered {
+                return Err(format!("E_COLLECTION_INPUT: original tool input is undeclared: {id}"));
+            }
+            let current: std::path::PathBuf = originals.call(json!({"operation":"checked-path","path":relative}))?;
             if wire::sha256(&fs::read(current).map_err(|e| e.to_string())?) != tool.sha256 {
                 return Err("E_COLLECTION_INPUT: candidate tool bytes differ".into());
             }
-        }
-        if !input && !registered {
-            return Err("E_COLLECTION_INPUT: original tool input is undeclared".into());
+        } else if !evidence_query::retained_host_tool(&plan.root, program, &tool.path) {
+            return Err(format!("E_COLLECTION_INPUT: original tool input is undeclared: {id}"));
         }
     }
     Ok(())

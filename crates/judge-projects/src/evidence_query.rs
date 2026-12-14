@@ -59,6 +59,15 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{io::Read, path::Path};
 
+/// Match the Routes rule for a declared command outside the candidate tree.
+#[cfg(not(verus_keep_ghost))]
+pub fn retained_host_tool(root: &Path, program: &str, observed: &Path) -> bool {
+    observed.is_absolute()
+        && !observed.starts_with(root)
+        && (Path::new(program) == observed
+            || observed.file_name() == Some(std::ffi::OsStr::new(program)))
+}
+
 /// Routes replays feature checks against the original unit, including shared tools.
 #[cfg(not(verus_keep_ghost))]
 pub fn bind_tool_consumers(
