@@ -276,10 +276,13 @@ fn collector_binds_manifest_header_pins_sources_and_unit_plan(valid: &str, other
     let wrong_source = source_bound(Some(valid),Some(valid),Some(other),valid,valid,valid);
     let source = source_bound(Some(valid),Some(valid),Some(valid),valid,valid,valid);
     assert(header && !wrong_tree && !missing && !wrong_source && source);
-    let observed = tool_input(true,Some(valid),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
-    let bad_file = tool_input(true,Some(valid),|| -> (r:Option<&str>) ensures r == Some(other) { Some(other) },valid);
-    let bad_declaration = tool_input(true,Some(other),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
+    let observed = tool_input(Some(valid),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
+    let bad_file = tool_input(Some(valid),|| -> (r:Option<&str>) ensures r == Some(other) { Some(other) },valid);
+    let bad_declaration = tool_input(Some(other),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
     assert(observed && !bad_file && !bad_declaration);
+    assert(admit_collected_tool(None,None,true));
+    assert(!admit_collected_tool(Some(false),Some(true),true));
+    assert(!admit_collected_tool(None,Some(false),true));
     proof { reveal_strlit("unit:"); reveal_strlit("u"); reveal_strlit("unit:u"); assert("unit:u"@ =~= "unit:"@ + "u"@); }
     let unit = unit_plan_receipt(valid,valid,Some("unit:u"),"u",false,0,2,2);
     let stale = unit_plan_receipt(valid,other,Some("unit:u"),"u",false,0,2,2);
