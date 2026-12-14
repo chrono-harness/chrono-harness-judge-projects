@@ -16,7 +16,7 @@
 
 产品位于 [`crates/judge-projects`](../crates/judge-projects)。原生测试位于 [`crates/judge-projects-tests`](../crates/judge-projects-tests)。在仓库根目录运行 `mise exec -- ./check.sh`。本地和 GitHub 使用同一份 Git DELTA、项目操作和证明根登记。GitHub 单元产出两组产品／测试证明及实际项目行为回执，再由汇总作业读取单元原件。
 
-本地和 CI 按平台选取配置，从 PATH 找 Git 和 Verus。Git、Rust 工具链与系统编译器按登记操作的实际执行结果判断。原生检查使用 Bash 3.0 起提供的 `pipefail`。Rust 工具链、Verus 安装选型和证明输出合同仍由各自的登记控制。工具运行时记录的版本、摘要和退出状态随回执保留。依赖准入及其解冻条件由组织规范规定。[组织冻结决定](https://github.com/chrono-harness/chrono-harness-main/pull/278)
+无参的 `./check.sh` 先运行登记安装器，再以调用方的 PATH 运行 Harness。带原生检查参数时由 Host Bootstrap 读取登记的检查配方。本地和 CI 按平台选取配置，从 PATH 找 Git 和 Verus。Git、Rust 工具链与系统编译器按登记操作的实际执行结果判断。原生检查使用 Bash 3.0 起提供的 `pipefail`。Rust 工具链、Verus 安装选型和证明输出合同仍由各自的登记控制。工具运行时记录的版本、摘要和退出状态随回执保留。依赖准入及其解冻条件由组织规范规定。[组织冻结决定](https://github.com/chrono-harness/chrono-harness-main/pull/278)
 
 项目判官的响应决策由 `verify.project-state` 和 `verify.project-state-tests` 核验。`projects.owner-check` 执行同源响应预期和模拟 reader 的顺序测试。证明接受实际 Git reader 和项目执行器返回的结果，按已观察的阶段保留事实和首错。进程收尾使用 reader 的原有接口，Serde 负责读取和写出协议字段，固定 Verus vstd 提供字符串与 Vec 的契约。
 

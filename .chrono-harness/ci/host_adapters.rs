@@ -182,10 +182,15 @@ mod native {
 
     #[test]
     fn native_check_supplies_the_product_and_sources_to_the_registered_selector() {
-        assert_eq!(
-            native_check_script().lines().last().unwrap(),
-            r#"exec ".chrono-harness/ci/seeds/$asset" component-check-v1 "$0" "${BASH_VERSINFO[0]}" .chrono-harness/ci/native-check.json "$@""#
-        );
+        assert!(native_check_script().ends_with(concat!(
+            "if [ \"$#\" -eq 0 ]; then\n",
+            "    /bin/sh .chrono-harness/ci/install.sh\n",
+            "    export CHRONO_CHECK_SOURCE=\"${CHRONO_CHECK_SOURCE:-local}\"\n",
+            "    exec .chrono-harness/bin/chrono-harness check\n",
+            "fi\n",
+            r#"exec ".chrono-harness/ci/seeds/$asset" component-check-v1 "$0" "${BASH_VERSINFO[0]}" .chrono-harness/ci/native-check.json "$@""#,
+            "\n",
+        )));
         let recipe: serde_json::Value =
             serde_json::from_str(include_str!("native-check.json")).unwrap();
         assert_eq!(recipe["product"], "crates/judge-projects/Cargo.toml");
