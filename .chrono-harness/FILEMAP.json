@@ -129,6 +129,10 @@
       "cost": "unmeasured",
       "edges": [
         {
+          "kind": "runtime-input",
+          "to": "file:check.sh"
+        },
+        {
           "kind": "test-execution",
           "to": "test:judge-projects-tests"
         }
