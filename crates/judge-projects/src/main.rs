@@ -23,10 +23,7 @@ verus! {
 pub fn chinese_usage(language: &str) -> (chinese: bool)
     ensures chinese == (language@ == "zh"@ || language@ == "zh_CN"@ || language@ == "zh-CN"@),
 {
-    match language {
-        "zh" | "zh_CN" | "zh-CN" => true,
-        _ => false,
-    }
+    str::eq(language, "zh") || str::eq(language, "zh_CN") || str::eq(language, "zh-CN")
 }
 
 pub enum Entry { Version, Evaluate, Execute, Pairs, Results, Collection, Protocol, Usage }
