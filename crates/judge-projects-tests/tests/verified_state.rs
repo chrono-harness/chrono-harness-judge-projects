@@ -37,6 +37,15 @@ mod judge_response;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn usage_language_examples() {
+    let zh = state::entrypoint::chinese_usage("zh_CN");
+    let tag = state::entrypoint::chinese_usage("zh-CN");
+    let fallback = state::entrypoint::chinese_usage("");
+    let other = state::entrypoint::chinese_usage("en_US");
+    assert(zh && tag && !fallback && !other);
+}
+
+#[cfg(verus_keep_ghost)]
 fn assertion_helpers_use_only_the_selected_test_plan(test: &String, other: &String)
     requires test@ != other@, vstd::laws_cmp::obeys_cmp::<String>(),
 {

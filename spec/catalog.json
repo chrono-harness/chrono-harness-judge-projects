@@ -4,10 +4,10 @@
   "requirements": [
     {
       "id": "judge-projects/adapter-proof-boundary",
-      "title": "核实外部适配器内的判断",
-      "behavior": "外部适配器可以取得 IO、进程或解码观察。适配器自身作出的准入、状态维护与错误分类需要独立的已证明对应。",
+      "title": "Verify decisions inside external adapters",
+      "behavior": "External adapters can obtain I/O, process or decoding observations. Admission, state maintenance and error classification performed by adapters require independent proofs of correspondence.",
       "acceptance": [
-        "核验时能从实际输入追到 Verus 函数及其输出的消费位置；缺失接口假设或调用绑定时该项仍显示待证明。"
+        "Trace actual inputs to Verus functions and the sites consuming their outputs. Missing interface assumptions or call bindings leave the obligation unproven."
       ],
       "requires": [
         "judge-projects/proof-input-receipts"
@@ -73,10 +73,10 @@
     },
     {
       "id": "judge-projects/exclusive-test-pair",
-      "title": "生产项目与专属测试一一配对",
-      "behavior": "生产项目和测试项目应双向登记唯一配对。",
+      "title": "Pair each production project with one dedicated test project",
+      "behavior": "Production and test projects must register a unique reciprocal pairing.",
       "acceptance": [
-        "两个生产项目共用同一专属测试，或生产项目缺少配对时，返回 E_TEST_PAIR 并指出对应登记。"
+        "If two production projects share a dedicated test or a production project lacks a pair, report E_TEST_PAIR and identify the registration."
       ],
       "requires": [
         "judge-projects/test-helper-invocation",
@@ -90,10 +90,10 @@
     },
     {
       "id": "judge-projects/foreign-test-logic",
-      "title": "拒绝包装器隐藏的跨语言断言",
-      "behavior": "依据语言声明及已取得的真实执行证据核对测试逻辑，检查解释器参数、源码字符串和薄包装中的已知跨语言实现。",
+      "title": "Reject wrappers hiding assertions in a different language",
+      "behavior": "Use language declarations and actual execution evidence to check interpreter arguments, source strings and thin wrappers for known implementations in another language.",
       "acceptance": [
-        "发现违规时给出生产单元及不匹配的测试入口和语言，无跨语言证据的范围按实际观察说明。"
+        "Identify the production unit, mismatched test entry and language for violations. Describe the scope without evidence of foreign logic according to actual observations."
       ],
       "requires": [
         "judge-projects/test-helper-invocation"
@@ -105,10 +105,10 @@
     },
     {
       "id": "judge-projects/missing-required-proof",
-      "title": "报告缺少或不匹配的证明",
-      "behavior": "必需证明未执行、证明根与实际调用不符或结果缺失时，报告覆盖缺口并保留已有执行原件。",
+      "title": "Report missing or mismatched proofs",
+      "behavior": "Report coverage gaps and retain original execution records if a required proof did not run, the root differs from the actual call or the result is missing.",
       "acceptance": [
-        "覆盖判法要求 E_VERUS_COVERAGE，未满足的覆盖保持 proposed 或 incomplete。普通用例或其他 CI 作业成功不能填补缺口。"
+        "Coverage checks require E_VERUS_COVERAGE. Unsatisfied coverage remains proposed or incomplete. Passing ordinary tests or other CI jobs cannot close the gap."
       ],
       "requires": [
         "judge-projects/proof-input-receipts"
@@ -142,10 +142,10 @@
     },
     {
       "id": "judge-projects/plugin-input-errors",
-      "title": "向使用方报告插件缺失输入",
-      "behavior": "在实际采用脚本插件的宿主上验证输入及适配器边界，将缺失或错误的外部输入按原调用链报告。",
+      "title": "Report missing plugin inputs to consumers",
+      "behavior": "Validate inputs and adapter boundaries on hosts that actually use script plugins. Report missing or wrong external inputs through the original call chain.",
       "acceptance": [
-        "移除必要输入后，受影响操作不能通过并报告具体输入。恢复相同输入后可从同一登记方法得到有效结果。"
+        "Removing a required input prevents the affected operation from passing and identifies the input. Restoring it lets the same registered method produce a valid result."
       ],
       "requires": [
         "judge-registration/retirement-mapping",
@@ -158,10 +158,10 @@
     },
     {
       "id": "judge-projects/polyglot-test-selection",
-      "title": "对混合语言宿主逐单元选测",
-      "behavior": "每个生产单元独立声明语言、对应测试与操作，不从仓库的主要语言推断其他单元。",
+      "title": "Select tests per unit on multilingual hosts",
+      "behavior": "Declare each production unit’s language, tests and operations independently. Never infer them from the repository’s primary language.",
       "acceptance": [
-        "修改一种语言的单元只选择有依赖关系的测试；无 Rust 单元或已声明依赖时不增加 Rust 工具链要求。"
+        "A change to a unit in one language selects only dependent tests. Require Rust tooling only for Rust units or declared dependencies."
       ],
       "requires": [
         "judge-projects/test-helper-invocation"
@@ -173,10 +173,10 @@
     },
     {
       "id": "judge-projects/proof-input-receipts",
-      "title": "核对选中证明的实际编译输入",
-      "behavior": "对每个选中证明收取原始编译器依赖及输出库，并核对本次固定源码、证明根及真实下游调用。",
+      "title": "Check actual compilation inputs for selected proofs",
+      "behavior": "Collect original compiler dependency records and output libraries for each selected proof. Check the fixed sources, proof roots and actual downstream calls.",
       "acceptance": [
-        "在声称已覆盖的根中替换源码或移除实际调用后，对应证明或行为验收能识别该差异。"
+        "Replacing source or removing a real call in a root claimed as covered must be detected by the corresponding proof or behavior check."
       ],
       "requires": [
         "judge-filemap/impact-result-witnesses",
@@ -191,40 +191,40 @@
     },
     {
       "id": "judge-projects/proof-scope-report",
-      "title": "区分已证明范围与未闭合义务",
-      "behavior": "按实际纳入核验的根、调用和接口边界说明 Verus 覆盖范围。",
+      "title": "Distinguish proven scope from open obligations",
+      "behavior": "Describe Verus coverage using the roots, calls and interface boundaries actually checked.",
       "acceptance": [
-        "读者可逐项定位已验证的局部实现和仍缺证的部分。局部证明成功只支持该根及其已核前提。"
+        "Readers can locate each verified local implementation and each evidence gap. Local proof success supports only that root and its checked premises."
       ],
       "requires": []
     },
     {
       "id": "judge-projects/proof-to-implementation",
-      "title": "使形式化前提对应实际实现",
-      "behavior": "对每项形式结论，记录其固定定义、输入、假设、推论及真实消费位置。由同源 Verus 定义约束本仓的可执行判断。",
+      "title": "Connect formal assumptions to actual implementations",
+      "behavior": "Record the fixed definition, inputs, assumptions, conclusions and real consumer of each formal result. Use shared Verus definitions to constrain executable decisions here.",
       "acceptance": [
-        "从产品入口能定位生产函数、验证根及实际调用，能说明哪些假设来自外部接口。",
-        "当反例推翻前提时，在负责位置修正证明、合同或实现，并按原范围复验。"
+        "Trace the product entry point to production functions, verification roots and actual calls. Identify assumptions supplied by external interfaces.",
+        "When a counterexample invalidates a premise, correct the proof, contract or implementation at its owner and recheck the original scope."
       ],
       "requires": []
     },
     {
       "id": "judge-projects/registered-script-plugins",
-      "title": "按登记运行独立脚本和插件",
-      "behavior": "宿主显式登记脚本及专属测试、工具、参数、输入、输出和依赖。判官通过公开协议运行被选中的插件。",
+      "title": "Run registered standalone scripts and plugins",
+      "behavior": "Hosts explicitly register scripts, dedicated tests, tools, arguments, inputs, outputs and dependencies. The judge runs selected plugins through the public protocol.",
       "acceptance": [
-        "只执行本次显式测试边选择的动作，脚本无需创建空编译项目。",
-        "适配器缺少外部输入或证据时保留错误并阻断相应操作，不通过扫描目录默认选择其他脚本。"
+        "Run only actions selected by explicit test edges for this change. Scripts need no empty compilation project.",
+        "If the adapter lacks external input or evidence, preserve the error and block the affected operation. Never scan directories to select other scripts by default."
       ],
-      "details": "脚本 owner 逐项登记路径、工具、argv、专属测试、tests_for、FILEMAP 文件与输入/执行边和成本。适配判官协议的脚本标为 judge-implementation。脚本读取未声明输入时保留 E_INPUT_UNDECLARED。",
+      "details": "The script owner registers each path, tool, argv, dedicated test, tests_for, FILEMAP file, input and execution edge and cost. Mark scripts implementing the judge protocol as judge-implementation. Preserve E_INPUT_UNDECLARED for reads of undeclared inputs.",
       "requires": []
     },
     {
       "id": "judge-projects/same-language-execution",
-      "title": "执行同语言的测试与断言",
-      "behavior": "对生产单元、测试入口及承载断言的 helper 核验显式语言配对，按本次 DELTA 选测。",
+      "title": "Run tests and assertions in the implementation language",
+      "behavior": "Check explicit language pairings across production units, test entry points and assertion helpers. Select tests for the current DELTA.",
       "acceptance": [
-        "测试工程、断言和实际启动方法均归属该单元，运行只需要其登记的语言工具。"
+        "The test project, assertions and launch method all belong to that unit. Execution requires only its registered language tools."
       ],
       "requires": [
         "judge-projects/test-helper-invocation",
@@ -238,21 +238,21 @@
     },
     {
       "id": "judge-projects/scheduled-process-execution",
-      "title": "按计划和资源声明执行操作",
-      "behavior": "取得 routes 核过的依赖顺序、并发上限、优先级和资源声明后启动已就绪操作。共享资源或重叠输出需要互斥。",
+      "title": "Run operations according to plan and resource declarations",
+      "behavior": "Launch ready operations after obtaining dependency order, concurrency limits, priority and resource declarations checked by Routes. Enforce mutual exclusion for shared resources or overlapping outputs.",
       "acceptance": [
-        "两项独立操作可在并发上限内同时运行；相同输出命名空间不能同时写。改变 execution_scheduling.priority 后顺序满足新的有效计划。",
-        "完整回收已加入的子进程并保留真实退出、信号或超时结果。依赖失败只阻断对应后继。"
+        "Two independent operations can run together within the concurrency limit. Writers to one output namespace cannot overlap. A change to execution_scheduling.priority produces the order required by the new valid plan.",
+        "Reap all joined child processes and keep actual exits, signals and timeouts. A dependency failure blocks only its successors."
       ],
-      "details": "并发上限只限制同时运行的操作数。等待前置终态，冲突就绪项允许让其他独立项先运行。优先序只允许唯一且存在的操作 ID，先按 priority、再按计划原序。回执以规范计划顺序输出。Unix 对已知 launch tree 使用匿名继承描述符跟踪，自有线程和子孙必须加入；超时清理有界，跨调用外部写者或已关闭继承描述符的外部树超出该保护。",
+      "details": "The concurrency limit bounds simultaneous operations only. Wait for terminal predecessor results. Other independent operations can proceed past conflicting ready items. Priority permits only unique existing operation IDs. Sort first by priority, then by original plan order. Emit receipts in canonical plan order. Unix tracks known launch trees with anonymous inherited descriptors. Join owned threads and descendants. Timeout cleanup is bounded. External writers across invocations and external trees that close the inherited descriptor fall outside this protection.",
       "requires": []
     },
     {
       "id": "judge-projects/select-script-test",
-      "title": "选择独立脚本的测试",
-      "behavior": "新脚本有唯一专属测试，实际方法和依赖都由登记指定。",
+      "title": "Select tests for standalone scripts",
+      "behavior": "A new script has one dedicated test. Registration specifies the actual method and dependencies.",
       "acceptance": [
-        "只运行显式测试执行边选中的脚本操作，旁边新增但未选中的其他脚本保持未执行。"
+        "Run only script operations selected by explicit test execution edges. Other new scripts alongside them remain unexecuted."
       ],
       "requires": [
         "judge-projects/plugin-input-errors"
@@ -264,10 +264,10 @@
     },
     {
       "id": "judge-projects/shell-python-tests",
-      "title": "允许 Shell 的 Python 测试",
-      "behavior": "Shell 生产单元可显式与独立 Python 测试配对。",
+      "title": "Allow Python tests for Shell",
+      "behavior": "A Shell production unit may explicitly pair with an independent Python test.",
       "acceptance": [
-        "该配对能通过语言核对。归属、测试边、登记操作和实际结果仍逐项检查。"
+        "This pair can pass the language check. Continue to check ownership, test edges, registered operations and actual results individually."
       ],
       "requires": [
         "judge-projects/test-helper-invocation"
@@ -279,10 +279,10 @@
     },
     {
       "id": "judge-projects/test-helper-invocation",
-      "title": "核对混合语言测试的实际入口",
-      "behavior": "按单元关联测试方法、真实调用参数和承担断言的 helper，验证声明与运行一致。",
+      "title": "Check actual test entry points across languages",
+      "behavior": "Associate the test method, actual arguments and assertion helper for each unit. Verify that execution matches the declaration.",
       "acceptance": [
-        "使用相同语言且绑定正确时核到真实执行；把断言改为未准许的外语解释器执行时指出具体入口。"
+        "For the same language and correct bindings, trace actual execution. If assertions move to an unapproved interpreter in another language, identify the entry point."
       ],
       "requires": [
         "judge-projects/test-language-contract",
@@ -295,51 +295,51 @@
     },
     {
       "id": "judge-projects/test-language-contract",
-      "title": "按生产单元核对测试语言",
-      "behavior": "测试断言、驱动及承载测试逻辑的 helper 使用对应生产单元的语言。Shell 实现可显式选用 Python 测试，混合语言宿主逐单元登记。",
+      "title": "Check test language per production unit",
+      "behavior": "Assertions, drivers and helpers carrying test logic use the corresponding production unit’s language. Shell implementations may explicitly select Python tests. Multilingual hosts register each unit separately.",
       "acceptance": [
-        "读取专属测试入口及真实调用选定测试；仅靠外层文件扩展名不能通过语言验收。",
-        "夹具保存外部接口数据，外部程序在测试命令边界用替身核参数、输入输出和退出行为。"
+        "Read the dedicated test entry point and actual invocation to select tests. A wrapper’s file extension alone cannot establish language compliance.",
+        "Fixtures hold external interface data. Replace external programs at the command boundary to check arguments, inputs, outputs and exit behavior."
       ],
       "requires": []
     },
     {
       "id": "judge-projects/verus-production-coverage",
-      "title": "核对生产决策和整 crate 证明",
-      "behavior": "将生产判断、状态维护及其独立边界预期纳入登记的 Verus 根。把实际编译输入、执行参数、验证报告和生产调用关联到候选源码。",
+      "title": "Check production decisions and whole-crate proofs",
+      "behavior": "Include production decisions, state maintenance and independent boundary expectations in registered Verus roots. Bind compilation inputs, execution arguments, verification reports and production calls to candidate sources.",
       "acceptance": [
-        "program 和 specification 文件须有非空证明根及唯一操作。启用文件分类后，原有这两类文件改登为 data 会得到 E_VERUS_COVERAGE。",
-        "缺少必需证明、缩小验证范围、错用源码或无法证明结果由真实入口消费时，标明未闭合义务、proposed 或 incomplete。"
+        "Each program and specification file needs nonempty proof roots and a unique operation. With file classification enabled, reclassifying existing files of either role as data yields E_VERUS_COVERAGE.",
+        "For missing required proofs, reduced scope, wrong sources or absent proof of actual entry point consumption, identify open obligations, proposed or incomplete."
       ],
-      "details": "固定 Verus 修订、编译器及宏版本、完整参数、依赖、证据来源和文件角色。受治理源码须有非空根、唯一登记的验证操作及消费身份，按实际编译输入与原库核对。以 --no-cheating、--no-external-by-default 等登记参数和显式外部接口假设约束验证；external_body 声明不能自行证明其内部行为。独立预期覆盖成功、拒绝和边界。启用 require_new_file_classification 时检查新增文件。跨路径移动需用固定项目身份维持 program/specification 义务；旧路径离开图不能用来撤销真实调用的验证义务。",
+      "details": "Fix the Verus revision, compiler and macro versions, complete arguments, dependencies, evidence sources and file roles. Governed sources need nonempty roots, one registered verification operation and consumer identity checked against actual compiler inputs and original libraries. Use registered flags such as --no-cheating and --no-external-by-default and explicit external interface assumptions. An external_body declaration cannot prove its own internals. Independent expectations cover success, rejection and boundaries. Check new files when require_new_file_classification is enabled. Preserve program/specification obligations across moves using fixed project identity. Removing an old path from the graph cannot cancel verification of real calls.",
       "requires": []
     },
     {
       "id": "judge-projects/linux-arm64-release",
-      "title": "原生 Linux ARM64 发行",
+      "title": "Native Linux ARM64 releases",
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/125"
       ],
-      "behavior": "每个版本在原生 Linux ARM64 环境编译并运行发行检查，发布 chrono-judge-projects-linux-aarch64 和同版 SHA256SUMS。",
+      "behavior": "Build each version and run release checks on native Linux ARM64. Publish chrono-judge-projects-linux-aarch64 with SHA256SUMS from the same release.",
       "acceptance": [
-        "发行工作流的 Linux ARM64 作业成功运行原生发行检查。",
-        "下载该版 chrono-judge-projects-linux-aarch64，计算的 SHA-256 与同版 SHA256SUMS 中的记录相同。"
+        "The Linux ARM64 release job passes native release checks.",
+        "The computed SHA-256 of the downloaded chrono-judge-projects-linux-aarch64 matches its entry in that release’s SHA256SUMS."
       ]
     },
     {
       "id": "judge-projects/native-unit-collection",
-      "title": "按原生单元的平台核验跨平台汇总",
-      "behavior": "使用固定 CI 采集回执绑定每个单元的报告、输入对、作业与平台，在已登记的 Git 端点重建原生配置和影响范围，核对该平台实际执行的 runner、判官、工具和操作。完成后的复验采用同一合同。",
+      "title": "Verify cross-platform aggregation per native unit",
+      "behavior": "Bind each unit report, input pair, job and platform with fixed CI collection receipts. Reconstruct native configuration and impact at registered Git endpoints. Check the actual runner, judges, tools and operations on that platform. Reverification after completion uses the same contract.",
       "acceptance": [
-        "Linux 单元和 macOS 单元可汇总到同一固定候选，每个平台的工具摘要与实际执行回执相符。",
-        "工具登记功能最低版本时，收集与复验将原单元使用该工具的操作、版本观察和原约束送给 Routes。未声明时不引入版本要求。",
-        "收集与复验允许已登记的绝对路径或按名称解析的系统命令使用原始工具观察，无需预存机器摘要。显式保留输入须匹配登记及候选有效输入摘要；仓库内其余工具须匹配 FILEMAP 和经核验的候选字节。",
-        "原件、作业、配置、工具摘要或登记范围错配时拒绝汇总。",
-        "单元报告的操作回执以 Runner 的无损流编码发布。核验恢复原始字节、摘要、退出和失败状态，原始内联报告仍可验证。",
-        "重建 Routes 操作、测试配对与断言时消费 Registration 返回的有效 projects，含 FILEMAP 片段声明。有效字段缺失或格式无效时报告错误。",
-        "同平台多作业组合的 scoped 报告由 Filemap 按固定端点和已核实的原作业环境重算。即使受影响记录省略作业字段，完整清单摘要也必须与原件相符。",
-        "单元报告首份请求的执行单元声明须匹配原生候选配置，原 Routes 请求的有效声明须匹配当前 Projects 收集请求。接受 Registration 登记的宿主测试；任一组完整声明不同或缺失即拒绝。"
+        "Aggregate Linux and macOS units for one fixed candidate. Each platform’s tool digests match its actual receipts.",
+        "For registered capability minimums, collection and reverification send Routes the original operations using the tool, version observations and constraints. Add no version requirement when none is declared.",
+        "Collection and reverification allow registered absolute paths or system commands resolved by name to use original observations without stored machine digests. Explicit retained inputs must match registration and effective candidate input digests. Other repository tools must match FILEMAP and verified candidate bytes.",
+        "Reject aggregation on mismatched originals, jobs, configuration, tool digests or registered scope.",
+        "Unit reports publish operation receipts with Runner’s lossless stream encoding. Verification recovers original bytes, digests, exits and failure states. Original inline reports remain verifiable.",
+        "Reconstruct Routes operations, test pairs and assertions from effective projects returned by Registration, including FILEMAP fragment declarations. Report missing or malformed effective fields.",
+        "For scoped reports combining multiple jobs on one platform, Filemap recomputes from fixed endpoints and the verified original job environment. Even when affected records omit job fields, the complete inventory digest must match the original.",
+        "Execution unit declarations in the unit report’s first request must match native candidate configuration. Effective declarations in the original Routes request must match the current Projects collection request. Accept host tests registered by Registration. Reject if either full set differs or is missing."
       ],
       "requires": [
         "judge-projects/proof-input-receipts"

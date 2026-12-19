@@ -1,0 +1,1 @@
+判官请求使用 --protocol chrono-judge/v1。核对配对时运行 check-pairs-v1，从标准输入提交 registry 和 owners。

@@ -1,0 +1,49 @@
+# chrono-harness-judge-projects 使用说明
+
+[English](USAGE.md) · [产品指南](../README.zh-CN.md) · [规范译文](../spec/catalog.zh-CN.json) · [贡献指南](../CLAUDE.zh-CN.md)
+
+## 安装与恢复
+
+组件的用途、开发仓库和示例见 [Chrono Harness 用户与开发者入口](https://github.com/chrono-harness/chrono-harness-main)。
+
+执行选定项目的构建和测试并核验回执。
+
+开发分支为 `dev`。日常 PR 合入开发分支，正式版从 `main` 发布。
+
+首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+
+开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。
+
+处理 PR 时查看工具返回的提醒，运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+
+## 本仓验证
+
+命令参数有误时，`E_USAGE` 提示依次读取 `LC_ALL`、`LC_MESSAGES`、`LANG` 的第一个非空值。`zh`、`zh_CN` 和 `zh-CN` 使用中文，可带 `.UTF-8` 等后缀。其他值或未设置时使用英文。退出码仍为 2，协议和回执内容不变。
+
+产品位于 [`crates/judge-projects`](../crates/judge-projects)。原生测试位于 [`crates/judge-projects-tests`](../crates/judge-projects-tests)。在仓库根目录运行 `mise exec -- ./check.sh`。本地和 GitHub 使用同一份 Git DELTA、项目操作和证明根登记。GitHub 单元产出两组产品／测试证明及实际项目行为回执，再由汇总作业读取单元原件。
+
+无参的 `./check.sh` 先运行登记安装器，再以调用方的 PATH 运行 Harness。带原生检查参数时由 Host Bootstrap 读取登记的检查配方。本地和 CI 按平台选取配置，从 PATH 找 Git 和 Verus。Git、Rust 工具链与系统编译器按登记操作的实际执行结果判断。原生检查使用 Bash 3.0 起提供的 `pipefail`。Rust 工具链、Verus 安装选型和证明输出合同仍由各自的登记控制。工具运行时记录的版本、摘要和退出状态随回执保留。依赖准入及其解冻条件由组织规范规定。[组织冻结决定](https://github.com/chrono-harness/chrono-harness-main/pull/278)
+
+项目判官的响应决策由 `verify.project-state` 和 `verify.project-state-tests` 核验。`projects.owner-check` 执行同源响应预期和模拟 reader 的顺序测试。证明接受实际 Git reader 和项目执行器返回的结果，按已观察的阶段保留事实和首错。进程收尾使用 reader 的原有接口，Serde 负责读取和写出协议字段，固定 Verus vstd 提供字符串与 Vec 的契约。
+
+报告按字符串内容关联测试、单元和删除记录。升级 Verus 时，用 `String::deep_view()` 验证集合中的键和值。检查查询成功、缺失、重复和拒绝后的集合内容。运行端从 `BTreeMap::new()` 创建测试状态表并逐项写入；读取 JSON 时，锁定的 `serde_core` 1.0.228 也在 `MapVisitor::visit_map` 中从空表逐项插入。这个构造路径提供证明入口要求的树不变量。迭代器证明从实际迭代器固定条目，用集合的实际长度证明终止。
+
+## 开发机检查原件
+
+本地检查使用 runner 登记的原件供单元报告、汇总和排错读取。保留期限由本仓 `.chrono-harness/retention.json` 决定，初始窗口为 24 小时。首次启用时运行 `mise run harness-setup` 初始化缺失的策略，并将该文件提交到本仓。以后由宿主管理，切换模板选项时仍可供其他生产者使用。需要长期使用的报告和原件应在窗口内复制到持久存储。维护回收已经到期且引用已释放的原件。启用前生成的未登记文件由原生产者负责。
+
+本仓选择下列成功的本地完整检查报告。到期后，runner 会核对读者和交接义务，再释放报告的固定路径和引用。
+
+- `.chrono-harness/state/collection/check.json`
+
+运行 `mise run harness-maintain-checks` 可执行一轮本仓已选的维护。宿主已将此命令接入事件维护服务时，业务事件唤醒服务，由持有协调者独占租约的进程调用它。模板只生成这条命令。保留期届满且读者已释放的产物，由下一次成功处理该目录的维护轮次回收。长期没有事件或显式维护时，已到期的产物会继续占用磁盘。
+
+原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 本仓现有的 `mise run harness-maintain-checks` 同时执行报告和编译目录的维护。
+
+## 切换项目语言
+
+要切换项目语言，在干净的工作区运行以下命令选择英文或简体中文。将生成文件和答案一起提交。
+
+```sh
+uvx --from copier==9.19.1 copier update --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml --skip-answered --ask language
+```
