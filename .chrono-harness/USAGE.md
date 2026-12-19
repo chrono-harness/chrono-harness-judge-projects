@@ -18,6 +18,13 @@ Setup uses [pinned versions and platform checksums](../.config/mise/conf.d/chron
 
 Run setup when starting a task and reread [CLAUDE.md](../CLAUDE.md) or its [AGENTS.md](../AGENTS.md) alias after a successful refresh. An unavailable rule source leaves the previous text intact and returns an error. Follow reminders returned during PR operations. Query GitHub with `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` using the PR number and full head commit.
 
+<a id="工作树自动维护"></a>
+## Automatic worktree maintenance
+
+In a primary checkout, `mise run harness-setup` installs the [pinned maintenance worker](maintenance-worker.toml). It checks [this host’s policy](cleanup.json) every two hours. After six continuous idle hours for a linked worktree, the worker checks for users and preserves source before cleanup. Protected directories and the original branch remain. For recovery, use the original commit, index and worktree references from the receipt as described in the [worktree recovery guide](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理).
+
+CI and linked worktrees skip installation. Use `CHRONO_WORKTREE_TIMER=off mise run harness-setup` to skip it for one invocation. To disable an existing service, run `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree` in the primary checkout.
+
 <a id="本仓验证"></a>
 ## Verify a change
 
