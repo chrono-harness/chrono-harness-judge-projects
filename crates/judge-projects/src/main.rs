@@ -4,7 +4,28 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(not(verus_keep_ghost))]
+fn usage_text() -> &'static str {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .unwrap_or_default();
+    let language = locale.split(['.', '@']).next().unwrap_or_default();
+    if chinese_usage(language) {
+        include_str!("usage.zh-CN.txt")
+    } else {
+        include_str!("usage.txt")
+    }
+}
+
 verus! {
+pub fn chinese_usage(language: &str) -> (chinese: bool)
+    ensures chinese == (language@ == "zh"@ || language@ == "zh_CN"@ || language@ == "zh-CN"@),
+{
+    str::eq(language, "zh") || str::eq(language, "zh_CN") || str::eq(language, "zh-CN")
+}
+
 pub enum Entry { Version, Evaluate, Execute, Pairs, Results, Collection, Protocol, Usage }
 
 pub fn entry(count: usize, first: Option<&str>, second: Option<&str>) -> (out: Entry)
@@ -88,7 +109,7 @@ fn main() -> std::process::ExitCode {
             .map_err(|error| error.to_string())
             .and_then(|root| evidence_query::check_collection(&root, input)),
         Entry::Usage => {
-            eprintln!("E_USAGE: --protocol chrono-judge/v1");
+            eprint!("E_USAGE: {}", usage_text());
             return 2.into();
         }
         Entry::Protocol => {

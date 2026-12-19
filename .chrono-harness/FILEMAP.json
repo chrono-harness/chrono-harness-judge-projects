@@ -15,6 +15,17 @@
       }
     },
     {
+      "path": "spec/catalog.zh-CN.json",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "spec/catalog.json",
       "owner": "host",
       "surface": "documentation",
@@ -48,6 +59,17 @@
           "to": "test:judge-projects-tests"
         }
       ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/USAGE.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
       "verification": {
         "role": "data",
         "roots": []
@@ -560,7 +582,29 @@
       }
     },
     {
+      "path": ".github/ISSUE_TEMPLATE/bug.zh-CN.yml",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".github/ISSUE_TEMPLATE/bug.yml",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/documentation.zh-CN.yml",
       "owner": "host",
       "surface": "documentation",
       "cost": "unmeasured",
@@ -575,10 +619,36 @@
       "owner": "host",
       "surface": "documentation",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/enhancement.zh-CN.yml",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": ".github/ISSUE_TEMPLATE/enhancement.yml",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/question.zh-CN.yml",
       "owner": "host",
       "surface": "documentation",
       "cost": "unmeasured",
@@ -593,14 +663,33 @@
       "owner": "host",
       "surface": "documentation",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/PULL_REQUEST_TEMPLATE.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": ".github/PULL_REQUEST_TEMPLATE.md",
       "owner": "host",
       "surface": "documentation",
       "cost": "unmeasured",
-      "edges": []
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": ".github/dependabot.yml",
@@ -760,6 +849,17 @@
       }
     },
     {
+      "path": "CLAUDE.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "CLAUDE.md",
       "owner": "host",
       "surface": "product",
@@ -770,6 +870,17 @@
           "to": "test:judge-projects-tests"
         }
       ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "README.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
       "verification": {
         "role": "data",
         "roots": []
@@ -1358,6 +1469,38 @@
       }
     },
     {
+      "path": "crates/judge-projects/src/usage.txt",
+      "owner": "judge-projects",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-projects-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "crates/judge-projects/src/usage.zh-CN.txt",
+      "owner": "judge-projects",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-projects-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "crates/judge-projects/src/main.rs",
       "owner": "judge-projects",
       "surface": "product",
@@ -1642,6 +1785,17 @@
             "operation": "verify.project-state-tests"
           }
         ]
+      }
+    },
+    {
+      "path": "docs/licenses/methodology-attribution.zh-CN.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
       }
     },
     {

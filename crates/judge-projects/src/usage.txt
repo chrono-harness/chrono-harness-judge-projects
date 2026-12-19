@@ -1,0 +1,1 @@
+Use --protocol chrono-judge/v1 for judge requests. For a pairing check, run check-pairs-v1 with registry and owners on stdin.

@@ -1,52 +1,85 @@
 # chrono-harness-judge-projects
 
-原生汇总按单元原始计划核对工具。声明 `version_requirements` 时，Projects 将该工具的全部原始要求和单元里实际使用它的操作交给 Routes 的 `retained-tool-v1`。例如只有 `verify` 需要 Python 3.11 的 `tomllib` 时，独立的 `build` 单元不受该要求影响。回放沿用原平台的版本回执、环境和摘要。
+[简体中文](README.zh-CN.md) · [Setup and checks](.chrono-harness/USAGE.md) · [Requirements](spec/catalog.json) · [Contributor guide](CLAUDE.md)
 
-执行选定项目的构建和测试并核验回执。
+Projects runs selected builds and tests, schedules work within resource limits and checks the resulting receipts. The production and test Cargo projects build independently. At runtime, use the Runner and judge releases pinned by the host.
 
-在仓库根目录运行 `mise exec -- ./check.sh` 验证组件。Verus 版本、证明入口和参数见[项目登记](.chrono-harness/projects.json)。
+## Check a test pair
 
-项目判官从 FILEMAP 的公开命令读取受影响节点和已退役测试，生产 manifest 已移除 FILEMAP 的直接 Git 依赖。 运行时在宿主 PATH 中安装本仓 mise 清单固定的 chrono-judge-filemap。判官按已登记的超时、输出上限和环境调用 `impact-summary`。
+Complete [setup](.chrono-harness/USAGE.md) from the root. With `jq` available, send the registry and affected owner IDs as a single JSON object on stdin. Use the registration from the commit you want to inspect.
 
-`chrono-judge-projects check-pairs-v1` 从标准输入读取 JSON 对象。字段 `registry` 是固定提交的项目登记，`owners` 是本次变更影响的节点 ID 数组。命令先校验登记格式，再核对选中的项目和脚本的专属测试配对及语言。通过时退出 0，拒绝时向 stderr 写入原因并退出 2。该命令只读取传入的数据。
+```sh
+jq '{registry: ., owners: ["project:judge-projects"]}' .chrono-harness/projects.json |
+  mise exec -- chrono-judge-projects check-pairs-v1
+```
 
-跨平台 CI 汇总从已登记的采集回执取得单元、作业、报告和输入对，再核对原平台的固定工具。首次汇总与 `check-collection-v1` 复验都需要 Registration 的 `native-unit-view-v1` 和 Filemap 的 `native-impact-v1`。使用原生采集的集合按平台保存工具，例如可分别在 `tools["linux-x86_64"]["bash"]` 与 `tools["macos-aarch64"]["bash"]` 查到该次作业实际执行的摘要。[跨平台验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163)
+The query validates the supplied registry, then checks dedicated project and script tests and their languages. Exit 0 means the selected pairs passed. A rejection writes the reason to stderr and exits 2.
 
-同平台 CI 组合多个作业时，scoped Filemap 报告包含完整登记清单的摘要。Projects 核实各作业的组合回执后，向 Registration 的 `project-evidence-v1` 请求原作业视图，再由 Filemap 的 `native-impact-v1` 重算完整摘要和受影响记录。[书库验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/167)
+- If Registration is missing, finish setup and confirm the path in `.chrono-harness/config.json`. Standalone callers can supply it on PATH.
+- For `E_TEST_PAIR`, make the test and production entries refer uniquely to each other. Remove any competing claim and repeat the query.
+- For `E_TEST_LANGUAGE`, compare the declared language with the actual invocation and assertion helper. Register each unit separately.
+- For `E_VERUS_COVERAGE`, inspect the original compiler dependencies, library and call bindings. Fix the missing root or mismatch and recheck the affected proof. A passing ordinary test leaves that gap open.
 
-本仓从已合入 dev 的预发布标签构建 Linux x86_64 和 macOS arm64 的命令，正式标签指向 main。每个发行附两个二进制和 SHA256SUMS。各平台在上传前运行项目配对查询并验证错误输入的退出码。
+Run `mise exec -- ./check.sh` at the root to verify this component. [Project registration](.chrono-harness/projects.json) specifies Verus versions, proof entries and arguments.
 
-工作流判官使用以下两个项目证据查询。两者从标准输入读取一个 JSON 对象，错误原因写入 stderr 并退出 2。
+## Execute a prepared plan
 
-- `read-results-v1` 读取项目执行结果，输出 `results` 和 `passed`。判官在单元报告的操作回执中使用 Runner 的无损进程编码，保留原始字节、摘要、退出状态和信号。读取器校验并还原这种回执，也接受已有内联回执。前者使用项目判官原生序列化后的字段和默认值，供检查工作流凭证摘要时使用。每个选中的测试都须有完整的 `passed` 结果。未记录或失败时 `passed` 返回 false。
-- `check-collection-v1` 在当前候选检出根运行。输入含 `request`、`effective_inputs`、`plan` 和 `results`。验证历史收集时，另传 `retained` 对象，其中的 `request` 和 `artifacts` 来自生产者报告。核验成功后退出 0，标准输出为空。
+Run `chrono-judge-projects execute-plan-v1` in the plan’s `root`. Send JSON containing `plan` prepared by CI and `routes` with the installed absolute `executable`, `sha256`, `timeout_seconds` and `output_limit_bytes`. Projects verifies the program and plan, executes registered operations and joins all workers before writing `{results, diagnostic_error}` on stdout.
 
-项目执行方通过宿主安装的 `chrono-judge-routes` 校验执行计划、核对原生执行回执，并在收集时重放声明。宿主可在 tools 中显式选择 routes 程序，或在 judges 中登记执行路径及 SHA-256。其余宿主使用有效 PATH 中的安装。业务子进程、并发调度和输出原件由 projects 持有。projects 在原执行目录记录编译器依赖文件和库的身份，发布回执后按本仓生命周期回收原件。单元收集按贡献者的原坐标核对回执，在收集检出调用已安装的判官。
+For ordinary and unit plans, Routes’ `dispatch-plan-v1` supplies the concurrency cap and complete operation index order. Before starting processes, check plan identity and index coverage. Ready operations can overlap within the cap unless running work holds a shared resource or output path. Reconsider readiness on completion. A failed dependency blocks its successors.
 
-本仓的生产和测试 Cargo 项目独立构建。运行时使用本仓 mise 配置固定的 runner 和判官发行文件。
+Projects passes the verified method, tool, environment and actual receipt for each completed operation to `check-operation-receipt-v1`. Exit 0 means complete results arrived. **Inspect each operation’s receipt** for exit status and original output. Input, plan, executor or result transport errors exit 2.
 
-`execute-plan-v1` 从标准输入接收 CI 已准备的执行计划。在计划的 `root` 目录运行。JSON 包含 `plan` 和 `routes`。后者提供已安装的 routes 的绝对路径 `executable`、`sha256`、查询时限 `timeout_seconds` 和 `output_limit_bytes`。projects 先校验 routes 程序及计划，再执行已登记的操作并等待所有 worker，最后在 stdout 返回 `{results, diagnostic_error}`。每个操作结束后，projects 把已验计划中的该项方法、工具、环境及实际回执交给 routes 的 `check-operation-receipt-v1`。每个操作的退出码和原始输出保存在 results 的回执中。操作失败时，`error` 同时报告退出码及操作自己给出的 `E_VERUS_COVERAGE` 原因。执行者先读完整 stderr，再读完整 stdout，采用首条正文为 1 至 1024 字节、含可见文本且无控制字符的独占诊断行。缺少合格诊断时仅报告退出码。Git、命令和原件由宿主安装的 runner 执行。收集器通过 `judge-evidence-v1` 核对报告，执行者通过 `retained-artifacts-v1` 持有目录和进程原件，调用 `compiler-output-v1` 读取已完成的编译输出。独立调用通过 `selected-host-config-v1` 读取当前平台配置中的 runner 路径。没有宿主配置时从 PATH 解析 `chrono-harness`。取得完整结果时命令退出 0，调用方从操作结果判断业务是否通过。输入、计划、执行器或结果传输异常时退出 2。
+On operation failure, `error` includes the exit code and any qualifying `E_VERUS_COVERAGE` reason. The executor reads complete stderr before complete stdout and takes the first standalone diagnostic line with visible text, no control characters and a 1–1024 byte body. Otherwise it reports only the exit code.
 
-需要实时诊断的调用方可以传入 `diagnostics` 日志级别。每个 stderr 记录以 `chrono-trace-v1 ` 开头，随后是一条 tracing-tunnel 0.1 JSON 事件和换行。每个操作的父 span 在产生事件的 worker 中确定。诊断写入失败时，stdout 仍会返回执行结果和 `diagnostic_error`。
+Set the `diagnostics` level for live events. Each stderr record starts with `chrono-trace-v1 `, followed by a tracing-tunnel 0.1 JSON event and a newline. The emitting worker determines the parent span. Even on diagnostic write failure stdout carries results and `diagnostic_error`.
 
-执行普通和单元计划前，projects 用安装的 routes 的 `dispatch-plan-v1` 校验计划，读取并发上限和完整操作下标次序。启动进程前先核对计划身份和下标覆盖。正在运行的操作继续占用原计划声明的资源与输出路径，完成后再检查下一批就绪操作。
+Routes v2 plans support full u64 timeouts. Values above 9007199254740991 travel as decimal strings in plans and operation receipts. Smaller values remain JSON integers. Native execution and process publication enforce the numeric limits. Replay verifies receipts with the bound plan identity.
 
-项目登记通过已安装的 `chrono-judge-registration` 解释。执行和收集从固定端点取得登记，按宿主选择的程序调用 `project-views-v1`。 Projects 从返回的 `projects` 读取根登记和 FILEMAP 片段共同定义的操作、测试和断言。原生单元的 `native-unit-view-v1` 也提供这份登记。执行结束后重查现场输入，收集时从原产物和保留视图核对有效输入。`check-pairs-v1` 从当前宿主的 `.chrono-harness/config.json` 选定登记程序，独立调用时可从 PATH 提供。配对、语言和真实执行证据仍由 projects 判定。安装本仓固定的 registration 发行即可运行这些入口。
+## Interpret evidence
 
-## 开发机检查原件
+Workflow uses these two commands. Each reads one JSON object on stdin. Errors go to stderr with exit 2.
 
-本仓在每次操作目录生成 Verus 库与 dep-info，项目判官核查登记证据后释放。成功的本地最后一份报告按 24 小时窗口保留，到期维护会等待真实读者退出。需要长期保存的原件在窗口内转存并从检出外读回。维护入口与本仓选择见[开发机检查原件](.chrono-harness/USAGE.md#开发机检查原件)。
+| Query | Contract |
+| --- | --- |
+| `read-results-v1` | Read execution results and return `results` and `passed`. Unit receipts use Runner’s lossless process encoding for bytes, digests, exit status and signals. The reader validates and restores those receipts and also accepts inline ones. Normalized fields and defaults from Projects serialization feed workflow credential digests. Every selected test must have a complete passing result. Missing or failing tests return false. |
+| `check-collection-v1` | Run at the current candidate root with `request`, `effective_inputs`, `plan` and `results`. For historical collection, include `retained` with the producer report’s `request` and `artifacts`. Success exits 0 with empty stdout. |
 
-GitHub Actions 的单元原件保留 1 天。汇总归档随 GitHub 仓库设置滚动；采用时仓库配置为 90 天。
+### Collect native units
 
-### 已登记的断言 helper
+Registered collection receipts bind units, jobs, reports and input pairs. Both initial aggregation and reverification use Registration’s `native-unit-view-v1` and Filemap’s `native-impact-v1` to check the original platform tools. Look up actual job digests separately in `tools["linux-x86_64"]["bash"]` and `tools["macos-aarch64"]["bash"]`. See [cross-platform acceptance](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163).
 
-专属测试若把断言交给已有的独立操作，可在 projects v2 的测试行登记 `assertion_helpers`。例如 `{"test:word_count_test":["words.check-result"]}` 把该操作的断言职责归给指定测试。使用支持该字段的 registration 和 projects 判官，并在该测试的 FILEMAP 执行计划登记同一操作。
+For multiple jobs on one platform, scoped Filemap reports include a digest of the complete inventory. After checking combined receipts, Projects obtains each original job view from Registration’s `project-evidence-v1`. Filemap’s `native-impact-v1` recomputes the full digest and affected records. See [acceptance evidence](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/167).
 
-full 运行从已核对的操作方法取得所有者及其语言，从原进程取得实际参数和回执身份。语言冲突返回 `E_TEST_LANGUAGE`。Shell 生产单元可使用 Python 测试。单元原件在汇总时再次核对定位到该测试和操作的证据。未登记断言职责的后代，其语言仍未知。
+Check two complete unit declarations. The report’s first request must match the fixed native candidate configuration. Runner reconstructs the checked Routes request from original judge streams. Its effective declarations must match the current Projects collection request. Registration can append registered host tests to template units.
 
-汇总逐单元检查两份完整的执行单元声明。报告首份请求的声明必须等于该原生平台固定候选配置的原声明。Runner 从原始判官流重建 Routes 的受验请求；该计划实际使用的声明必须等于当前 Projects 汇总请求使用的有效声明。Registration 可按登记将宿主测试追加到模板单元。
+Aggregation checks tools against each unit’s original plan. For `version_requirements`, send Routes’ `retained-tool-v1` all original requirements and operations actually using that tool in the unit. If only `verify` needs Python 3.11 for `tomllib`, a separate `build` unit remains unaffected. Replay uses original platform version receipts, environment and digests.
 
-执行器可读取 routes v2 计划中的完整 u64 超时。超过 9007199254740991 的超时在计划和操作回执中以十进制字符串传输，安全范围内继续使用 JSON 整数。原生运行和进程原件发布按实际的数值上限执行；重放原件时，使用绑定的计划身份验证回执。
+## Host interfaces
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list judge-projects` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+- **Filemap** supplies affected nodes and retired tests through `impact-summary` under registered timeouts, output limits and environment. Install the pinned `chrono-judge-filemap` on PATH. The production manifest has no direct Filemap Git dependency.
+- **Registration** interprets fixed endpoints with `project-views-v1`. The returned `projects` combines root declarations and FILEMAP fragments for operations, tests and assertions. `native-unit-view-v1` also supplies this view. Recheck live inputs after execution and compare effective inputs to original artifacts and retained views during collection. Projects decides pairing, language and actual execution evidence.
+- **Routes** validates plans, checks native receipts and replays declarations. Choose a program in tools, register a path and SHA-256 in judges, or use the effective PATH. Projects owns child processes, scheduling and original outputs. It records compiler dependency and library identities at the execution location and releases originals after publishing receipts according to host policy. Collection checks original coordinates using judges installed in the collection checkout.
+- **Runner** handles Git, commands and originals. The collector checks reports with `judge-evidence-v1`. The executor holds directories and process originals with `retained-artifacts-v1` and reads completed outputs through `compiler-output-v1`. Standalone calls use `selected-host-config-v1` for the platform runner path or resolve `chrono-harness` on PATH without host configuration.
+
+<a id="已登记的断言-helper"></a>
+### Register assertion helpers
+
+If an existing independent operation performs assertions, declare `assertion_helpers` in the projects v2 test row. For example, `{"test:word_count_test":["words.check-result"]}` assigns assertions to that test. Use supporting Registration and Projects versions and register the same operation in the test’s FILEMAP execution plan.
+
+A full run reads owner and language from the verified method and actual argv and receipt identity from the original process. Language conflicts produce `E_TEST_LANGUAGE`. Shell units may use explicitly paired Python tests. Aggregation rechecks each unit’s evidence for the test and operation. Descendants without declared assertion roles have unknown languages.
+
+<a id="开发机检查原件"></a>
+## Keep local evidence
+
+Each operation directory holds Verus libraries and dep-info until Projects checks the registered evidence. The last successful local report has a 24-hour window. Maintenance waits for readers to exit. Transfer long-lived originals within that window and read them back outside the checkout. See [retention and maintenance](.chrono-harness/USAGE.md#retain-local-check-records).
+
+GitHub Actions keeps unit originals for one day. Aggregate archives follow repository settings, initially 90 days.
+
+## Releases
+
+Prerelease tags build commits merged to `dev`. Stable tags point to `main`. The [release workflow](.github/workflows/release.yml) publishes Linux x86_64, Linux ARM64 and macOS ARM64 binaries with SHA256SUMS. Verify the matching checksum before installation.
+
+## Maintain the specification
+
+Update behavior, acceptance and prerequisites in the implementation PR. [The English catalog](spec/catalog.json) supplies criterion bindings. Keep [the Chinese translation](spec/catalog.zh-CN.json) aligned by ID and acceptance order. From the [entry repository](https://github.com/chrono-harness/chrono-harness-main), run `mise exec -- chrono-spec list judge-projects` to browse its indexed revision. See the [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md).
