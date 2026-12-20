@@ -2085,6 +2085,16 @@
     },
     {
       "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "project:judge-projects"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:judge-projects"
+    },
+    {
+      "kind": "runtime-input",
       "from": "tool:verus",
       "to": "project:judge-projects"
     },
@@ -2212,6 +2222,7 @@
   "execution_plans": {
     "test:judge-projects-tests": {
       "operations": [
+        "projects.rust-contracts",
         "verify.project-languages",
         "verify.project-state",
         "verify.project-languages-tests",

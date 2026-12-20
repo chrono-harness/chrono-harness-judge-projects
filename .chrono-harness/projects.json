@@ -15,6 +15,16 @@
       "root": "crates/judge-projects",
       "test_project": "judge-projects-tests",
       "actions": {
+        "contracts": {
+          "operation": "projects.rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "--candidate",
+            "{candidate}"
+          ]
+        },
         "verify_languages": {
           "operation": "verify.project-languages",
           "tool": "verus",
