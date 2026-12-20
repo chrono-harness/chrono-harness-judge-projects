@@ -888,6 +888,49 @@ pub fn can_release_compiler_files(status: &str, joined: bool, owned_output: bool
     status == "passed" && joined && owned_output
 }
 
+/// A dispose call always uses the exact observed artifact and its matching dependency.
+pub fn release_originals<'a, A, D>(
+    consumers_done: bool, status: &str, joined: bool, owned: bool,
+    artifact: Option<&'a A>, dependency: Option<&'a D>,
+) -> (release: Option<(&'a A, &'a D)>)
+    ensures release.is_some() == (consumers_done && status@ == "passed"@ && joined && owned
+        && artifact.is_some() && dependency.is_some()),
+        release matches Some((a, d)) ==> artifact == Some(a) && dependency == Some(d),
+{
+    if consumers_done && can_release_compiler_files(status, joined, owned) {
+        match (artifact, dependency) {
+            (Some(a), Some(d)) => Some((a, d)),
+            _ => None,
+        }
+    } else { None }
+}
+
+pub fn process_observation<R, T, E, F>(receipt: Option<R>, observe: F) -> (out: Result<Option<T>, E>)
+    where F: FnOnce(R) -> Result<T, E>,
+    requires forall|r: R| receipt == Some(r) ==> #[trigger] observe.requires((r,)),
+    ensures match receipt {
+        None => out == Ok::<Option<T>, E>(None),
+        Some(r) => exists|result: Result<T, E>| #[trigger] observe.ensures((r,), result)
+            && out == match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) },
+    },
+{
+    let Some(r) = receipt else { return Ok(None); };
+    let result = observe(r);
+    assert(observe.ensures((r,), result));
+    match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) }
+}
+
+pub fn process_record<T, E, F>(retained: Option<T>, compact: F) -> (out: Result<T, E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires retained.is_none() ==> compact.requires(()),
+    ensures match retained {
+        Some(record) => out == Ok::<T, E>(record),
+        None => compact.ensures((), out),
+    },
+{
+    match retained { Some(record) => Ok(record), None => compact() }
+}
+
 pub open spec fn original_matches(
     digest: Seq<char>, length: u64, expected: Option<(&str, u64)>,
 ) -> bool {

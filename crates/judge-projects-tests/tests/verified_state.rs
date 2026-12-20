@@ -1161,6 +1161,31 @@ fn dynamic_compiler_products_belong_to_the_consumer_until_join() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn disposal_preserves_unconsumed_and_incomplete_pairs() {
+    let a = 4u8;
+    let d = 9u8;
+    let held = state::release_originals(false, "passed", true, true, Some(&a), Some(&d));
+    let missing = state::release_originals::<u8, u8>(true, "passed", true, true, Some(&a), None);
+    let complete = state::release_originals(true, "passed", true, true, Some(&a), Some(&d));
+    assert(held.is_none() && missing.is_none());
+    assert(complete == Some((&a, &d)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_process_precedes_the_compactor() {
+    let absent = state::process_observation(None, |_r: u8| -> (out: Result<u8,u8>) requires false, { Err(1) });
+    let observed = state::process_observation(Some(2u8), |r: u8| -> (out: Result<u8,u8>)
+        ensures out == Ok::<u8,u8>(r), { Ok(r) });
+    let unreadable = state::process_observation(Some(3u8), |r: u8| -> (out: Result<u8,u8>)
+        ensures out == Err::<u8,u8>(r), { Err(r) });
+    assert(absent == Ok::<Option<u8>,u8>(None));
+    assert(observed == Ok::<Option<u8>,u8>(Some(2)) && unreadable == Err::<Option<u8>,u8>(3));
+    let kept = state::process_record(Some(4u8), || -> (r: Result<u8,u8>) requires false, { Err(0) });
+    let failure = state::process_record(None, || -> (r: Result<u8,u8>) ensures r == Err::<u8,u8>(7), { Err(7) });
+    assert(kept == Ok::<u8,u8>(4) && failure == Err::<u8,u8>(7));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn compiler_release_needs_success_join_and_operation_ownership() {
     proof {
         reveal_strlit("passed"); reveal_strlit("error");

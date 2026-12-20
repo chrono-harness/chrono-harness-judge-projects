@@ -56,6 +56,7 @@ struct Original {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 56fcf427073cdd91f1426d267aa451bb46e24b479f481984d16fbc4d8a87196f Convert the OS clock to the protocol timestamp in milliseconds.
 fn now() -> Result<u128, String> {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -65,6 +66,7 @@ fn now() -> Result<u128, String> {
 
 #[cfg(not(verus_keep_ghost))]
 impl Original {
+    // verus-boundary 832a398f617718236d0449b9548fd997893d116420c4d6b99eb973d76fa40b88 Acquire the retained directory from Runner and publish the caller's intent JSON.
     fn begin(
         plan: &Execution,
         path: String,
@@ -85,12 +87,14 @@ impl Original {
         Ok(original)
     }
 
+    // verus-boundary a010d3a5db266c4e3921db16770aef164fbf771a65a8387a30c8601cb316813e Send the directory, filename and value to Runner's write-directory operation.
     fn write(&self, name: &str, value: &Value) -> Result<Value, String> {
         self.session
             .borrow_mut()
             .call(json!({"operation":"write-directory","path":self.path,"name":name,"value":value}))
     }
 
+    // verus-boundary 3dfbfee7fa31af29d79ff8ee905d98a10c74c0b469061c575a8fbd0234d92616 Publish the observed terminal state and input paths before closing the session.
     fn finish(self, terminal: bool, outcome: Value, inputs: &[String]) -> Result<(), String> {
         let mut session = self.session.into_inner();
         session.call::<()>(json!({"operation":"finish-directory","path":self.path,"terminal":terminal,"outcome":outcome,"inputs":inputs}))?;
@@ -105,6 +109,7 @@ pub(crate) struct Run {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 85f2db6977c1e851648facdab90f60c8b15f8928bef6e7476ed802be88949900 Read the plan's required operation_state path from its JSON binding.
 pub(crate) fn address(plan: &Execution) -> Result<&str, String> {
     plan.binding["operation_state"]
         .as_str()
@@ -112,20 +117,17 @@ pub(crate) fn address(plan: &Execution) -> Result<&str, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bdde940153d8c777b72a7fc723b6d473fcbf18703a5e06e4ef3deec8b15bea10 Ask Runner about process completion through process_observation using the recorded exit, signal and join fields.
 fn observation<'a>(
     original: &Original,
     row: &'a OperationResult,
 ) -> Result<OperationObservation<'a>, String> {
-    let terminal = row
-        .receipt
-        .as_ref()
-        .map(|receipt| {
-            original.session.borrow_mut().call(json!({
-        "operation":"process-completion","exit_code":receipt.process.exit_code,
-        "signal":receipt.process.exit_signal,"owned_work_joined":receipt.process.owned_work_joined,
-    }))
-        })
-        .transpose()?;
+    let terminal = verified_state::process_observation(row.receipt.as_ref(), |receipt| {
+        original.session.borrow_mut().call(json!({
+            "operation":"process-completion","exit_code":receipt.process.exit_code,
+            "signal":receipt.process.exit_signal,"owned_work_joined":receipt.process.owned_work_joined,
+        }))
+    })?;
     Ok(OperationObservation {
         status: &row.status,
         process_terminal: terminal,
@@ -133,21 +135,22 @@ fn observation<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 26e9be25929ec5aa205d138f76831743334eecf68cc4234ef3212cc5022a9baf Serialize the operation row with process_record and the verified operation_state.
 fn encoded(
     original: &Original,
     row: &OperationResult,
     retained_process: Option<Value>,
 ) -> Result<Value, String> {
     let mut value = serde_json::to_value(row).map_err(|e| e.to_string())?;
-    if let Some(receipt) = &row.receipt {
-        value["receipt"]["process"] = match retained_process {
-            Some(process) => process,
-            None => original
+    verified_state::process_observation(row.receipt.as_ref(), |receipt| {
+        value["receipt"]["process"] = verified_state::process_record(retained_process, || {
+            original
                 .session
                 .borrow_mut()
-                .call(json!({"operation":"compact-process","process":receipt.process}))?,
-        };
-    }
+                .call(json!({"operation":"compact-process","process":receipt.process}))
+        })?;
+        Ok::<(), String>(())
+    })?;
     value["schema"] = json!("chrono-project-operation-result/v1");
     value["updated_at_unix_millis"] = json!(now()?);
     value["state"] = json!(verified_state::operation_state(&observation(
@@ -158,6 +161,7 @@ fn encoded(
 
 #[cfg(not(verus_keep_ghost))]
 impl Run {
+    // verus-boundary 9c6a1ad36843e2f4b96b0478f8f001025406c8294840f02c5a52c9fea88bb10f Write the original execution intent and plan through the retained directory protocol.
     pub(crate) fn begin(plan: &Execution, runner: &std::path::Path) -> Result<Self, String> {
         let path = address(plan)?.to_owned();
         let original = Original::begin(
@@ -303,6 +307,7 @@ impl Operation {
         })
     }
 
+    // verus-boundary d174ac96f603c5c431fc2cfe8412c01f23ed4372b9ec1e7f3de485a3babe0071 Invoke execute-retained with the command and pinned executable digest.
     pub(crate) fn execute(
         &self,
         command: &CommandSpec,
@@ -313,77 +318,80 @@ impl Operation {
 
     /// The run owns this directory until all its operations have joined. Its durable receipt contains
     /// everything later consumers read. Failed or interrupted runs keep their evidence.
-    fn retire_compiler_files(&self, row: &OperationResult) -> Result<(), String> {
-        let Some(receipt) = &row.receipt else {
-            return Ok(());
-        };
-        let (Some(Ok(library)), Some(Ok(dependency))) =
-            (&receipt.compiler_artifact, &receipt.compiler_dependency)
-        else {
-            return Ok(());
-        };
-        let Some(output) = self.compiler_output.as_deref() else {
-            return Ok(());
-        };
-        if !verified_state::can_release_compiler_files(
+    // verus-boundary c778c3551b28fe4d42c62aad807d38ec49bb8cff0323a106370963790c5f840f Project original library and dependency receipts into release_originals and send precisely its returned pair to Runner.
+    fn retire_compiler_files(&self, row: &OperationResult, release: bool) -> Result<(), String> {
+        let receipt = row.receipt.as_ref();
+        let library = receipt
+            .and_then(|r| r.compiler_artifact.as_ref())
+            .and_then(|r| r.as_ref().ok());
+        let dependency = receipt
+            .and_then(|r| r.compiler_dependency.as_ref())
+            .and_then(|r| r.as_ref().ok());
+        let owned = library
+            .zip(self.compiler_output.as_deref())
+            .is_some_and(|(artifact, output)| artifact.path == output.as_bytes());
+        let originals = verified_state::release_originals(
+            release,
             &row.status,
-            receipt.process.owned_work_joined,
-            library.path == output.as_bytes(),
-        ) {
-            return Ok(());
-        }
-        let library_digest = std::str::from_utf8(&library.sha256).map_err(|e| e.to_string())?;
-        self.original.session.borrow_mut().call(json!({
-            "operation":"dispose-compiler-originals","path":self.original.path,
-            "library_sha256":library_digest,"library_length":library.length,
-            "dependency_sha256":sha256(dependency),"dependency_length":dependency.len()
-        }))
+            receipt.is_some_and(|r| r.process.owned_work_joined),
+            owned,
+            library,
+            dependency,
+        );
+        originals.map_or(Ok(()), |(library, dependency)| {
+            let library_digest = std::str::from_utf8(&library.sha256).map_err(|e| e.to_string())?;
+            self.original.session.borrow_mut().call(json!({
+                "operation":"dispose-compiler-originals","path":self.original.path,
+                "library_sha256":library_digest,"library_length":library.length,
+                "dependency_sha256":sha256(dependency),"dependency_length":dependency.len()
+            }))
+        })
     }
 
+    // verus-boundary e6c7d756c19212123e2f556a74da3b5b7abea0aa333769f96e6facfa40913ac6 Request directory-evidence via process_observation, forward both original streams to validate_streams and write the encoded result.
     pub(crate) fn write_result(&self, row: &OperationResult) -> Result<Value, String> {
-        let retained_process = if let Some(receipt) = &row.receipt {
-            #[derive(serde::Deserialize)]
-            struct Evidence {
-                record: Value,
-                stdout_length: u64,
-                stderr_length: u64,
-            }
-            let original: Evidence = self.original.session.borrow_mut().call(json!({
+        let retained_process =
+            verified_state::process_observation(row.receipt.as_ref(), |receipt| {
+                #[derive(serde::Deserialize)]
+                struct Evidence {
+                    record: Value,
+                    stdout_length: u64,
+                    stderr_length: u64,
+                }
+                let original: Evidence = self.original.session.borrow_mut().call(json!({
                 "operation":"directory-evidence","path":self.original.path,"process":receipt.process
             }))?;
-            let process = original.record;
-            verified_state::validate_streams(
-                verified_state::StreamIdentity {
-                    observed: process["stdout_original"]["sha256"].as_str(),
-                    length: original.stdout_length,
-                    expected: &receipt.process.stdout_sha256,
-                    expected_length: receipt.process.stdout_bytes.len() as u64,
-                },
-                verified_state::StreamIdentity {
-                    observed: process["stderr_original"]["sha256"].as_str(),
-                    length: original.stderr_length,
-                    expected: &receipt.process.stderr_sha256,
-                    expected_length: receipt.process.stderr_bytes.len() as u64,
-                },
-            )?;
-            Some(process)
-        } else {
-            None
-        };
+                let process = original.record;
+                verified_state::validate_streams(
+                    verified_state::StreamIdentity {
+                        observed: process["stdout_original"]["sha256"].as_str(),
+                        length: original.stdout_length,
+                        expected: &receipt.process.stdout_sha256,
+                        expected_length: receipt.process.stdout_bytes.len() as u64,
+                    },
+                    verified_state::StreamIdentity {
+                        observed: process["stderr_original"]["sha256"].as_str(),
+                        length: original.stderr_length,
+                        expected: &receipt.process.stderr_sha256,
+                        expected_length: receipt.process.stderr_bytes.len() as u64,
+                    },
+                )?;
+                Ok::<_, String>(process)
+            })?;
         self.original.write(
             "result.json",
             &encoded(&self.original, row, retained_process)?,
         )
     }
 
+    // verus-boundary 2c3456eecd5c6482391b1e106762f9aa079dad1850be005455dc61beaa0b4708 Report the presence of the acquired native compiler destination.
     pub(crate) fn owns_compiler_output(&self) -> bool {
         self.compiler_output.is_some()
     }
 
+    // verus-boundary ca0926bd3d95fa2e626b25022f62f511f34c2369a9413b976d6b28d2ec4d8f59 Forward the verified release and terminal decisions to the retained-artifacts session.
     pub(crate) fn finish(self, row: &OperationResult, release: bool) -> Result<(), String> {
-        if release {
-            self.retire_compiler_files(row)?;
-        }
+        self.retire_compiler_files(row, release)?;
         // The operation directory owns both its result and the exact streams it
         // references. Unknown results keep that directory's recovery protection.
         let known = verified_state::terminal(&observation(&self.original, row)?);
