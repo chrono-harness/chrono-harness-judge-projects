@@ -5,7 +5,66 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_state::{
+    branch, first_match, process_observation, process_record, require_all, try_steps,
+};
+
 verus! {
+pub fn platform_selector(schema: Option<&str>) -> (select:bool)
+    ensures select == (schema matches Some(s) && (s@ == "chrono-git-configs/v1"@
+        || s@ == "chrono-git-configs/v2"@ || s@ == "chrono-git-configs/v3"@)),
+{
+    match schema {
+        Some(s) => s == "chrono-git-configs/v1" || s == "chrono-git-configs/v2" || s == "chrono-git-configs/v3",
+        None => false,
+    }
+}
+
+pub fn query_filemap<T,F>(expected: Option<&str>, actual: &str, query:F) -> (out:Result<T,String>)
+    where F:FnOnce() -> Result<T,String>,
+    requires (expected matches Some(s) && s@ == actual@) ==> query.requires(()),
+    ensures if expected matches Some(s) && s@ == actual@ { query.ensures((), out) }
+        else { out matches Err(e) && e@ == "E_COLLECTION_INPUT: local Filemap executable digest differs"@ },
+{
+    match expected {
+        Some(s) if s == actual => query(),
+        _ => Err("E_COLLECTION_INPUT: local Filemap executable digest differs".to_string()),
+    }
+}
+
+pub fn merge_processes<T>(same:bool, local:Option<usize>, remote:Option<Vec<T>>)
+    -> (out:Result<(usize,Vec<T>), &'static str>)
+    ensures match (local,remote) {
+        (None,_) => out matches Err(e) && e@ == "E_GIT_FACTS: missing projects processes"@,
+        (Some(_),None) => out matches Err(e) && e@ == "E_GIT_FACTS: missing registration processes"@,
+        (Some(n),Some(rows)) => if same { out == Ok::<_,&str>((n,rows)) }
+            else { out matches Err(e) && e@ == "E_GIT_FACTS: registration and projects bindings differ"@ },
+    },
+{
+    match (local,remote) {
+        (None,_) => Err("E_GIT_FACTS: missing projects processes"),
+        (Some(_),None) => Err("E_GIT_FACTS: missing registration processes"),
+        (Some(n),Some(rows)) if same => Ok((n,rows)),
+        _ => Err("E_GIT_FACTS: registration and projects bindings differ"),
+    }
+}
+
+pub fn registration_result<T,F>(error: Option<Option<&str>>, decode:F) -> (out:Result<T,String>)
+    where F: FnOnce() -> Result<T,String>,
+    requires error.is_none() ==> decode.requires(()),
+    ensures match error {
+        None => decode.ensures((),out),
+        Some(Some(e)) => out matches Err(s) && s@ == e@,
+        Some(None) => out matches Err(s) && s@ == "invalid project registration error"@,
+    },
+{
+    match error {
+        None => decode(),
+        Some(Some(e)) => Err(e.to_string()),
+        Some(None) => Err("invalid project registration error".to_string()),
+    }
+}
 pub(crate) fn project_documents(effective: bool, judges: bool, projects: bool)
     -> (out: Result<(), &'static str>)
     ensures out.is_ok() == (effective && judges && projects),
@@ -155,52 +214,60 @@ const ENTRY: &str = ".chrono-harness/config.json";
 /// Most hosts provide a standard installed runner. An explicitly installed custom path may
 /// itself be supplied by a native platform profile before that runner can read its full policy.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4ba11dc32185bb913e86bca4192366b79c7383c1ecbd70c472e9c0828ca051af Resolve platform JSON and Git binary identity via platform_selector, process_record and first_match.
 fn declared_runtime(root: &Path) -> Result<PathBuf, String> {
+    // verus-boundary 3b50f388781fbe67a31777f38dd3ebabdf0e7bdbb0425b02bd63f3edcedecf9e Read Unix path components with try_steps and lstat before opening the host JSON.
     fn document(root: &Path, name: &str) -> Result<Value, String> {
-        use std::path::Component;
-        let mut path = root.to_path_buf();
-        for component in Path::new(name).components() {
-            let Component::Normal(name) = component else {
-                return Err("invalid host configuration path".into());
-            };
-            path.push(name);
-            if path
-                .symlink_metadata()
-                .map_err(|e| e.to_string())?
-                .is_symlink()
-            {
-                return Err(format!("host configuration symlink: {}", path.display()));
-            }
-        }
+        let components: Vec<_> = Path::new(name).components().collect();
+        let path = try_steps(
+            root.to_path_buf(),
+            components.len(),
+            |mut path, i| -> Result<_, String> {
+                let component = components[i];
+                require_all(
+                    &[matches!(component, std::path::Component::Normal(_))],
+                    "invalid host configuration path",
+                )?;
+                path.push(component);
+                let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+                branch(
+                    metadata.is_symlink(),
+                    || Err(format!("host configuration symlink: {}", path.display())),
+                    || Ok(()),
+                )?;
+                Ok(path)
+            },
+        )?;
         serde_json::from_reader(std::fs::File::open(path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())
     }
     let config = document(root, ENTRY)?;
-    let config = match config["schema"].as_str() {
-        Some("chrono-git-configs/v1" | "chrono-git-configs/v2" | "chrono-git-configs/v3") => {
+    let selected = branch(
+        platform_selector(config["schema"].as_str()),
+        || -> Result<_, String> {
             let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
             let host = &config["platforms"][platform];
-            let path = if let Some(path) = host.as_str() {
-                path
-            } else {
+            let path = process_record(host.as_str(), || -> Result<_, String> {
                 let program = host["program"]
                     .as_str()
                     .map(Path::new)
                     .filter(|p| p.is_absolute())
                     .ok_or("Git selector program required")?;
                 let hash = crate::wire::file_identity(program)?.0;
-                host["configurations"]
+                let rows = host["configurations"]
                     .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|row| row["sha256"] == hash)
-                    .and_then(|row| row["path"].as_str())
-                    .ok_or("Git config selector has no registered executable identity")?
-            };
-            document(root, path)?
-        }
-        _ => config,
-    };
+                    .map_or(&[][..], Vec::as_slice);
+                first_match(rows, |row| row["sha256"] == hash)
+                    .and_then(|i| rows[i]["path"].as_str())
+                    .ok_or_else(|| {
+                        "Git config selector has no registered executable identity".into()
+                    })
+            })?;
+            document(root, path).map(Some)
+        },
+        || Ok(None),
+    )?;
+    let config = selected.as_ref().unwrap_or(&config);
     let path = config["runner"]["path"]
         .as_str()
         .unwrap_or("chrono-harness");
@@ -208,16 +275,19 @@ fn declared_runtime(root: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1e3ca0aaf873cc97b44e30e89d84b711279b6869085a8fb3f762790797ce2137 Supply existence and executable resolution to branch and process_record, then request selected-host-config-v1.
 pub(super) fn host_config(root: &Path) -> Result<Value, String> {
-    if !root.join(ENTRY).try_exists().map_err(|e| e.to_string())? {
-        return Ok(Value::Null);
-    }
-    let runner = [".chrono-harness/bin/chrono-harness", "chrono-harness"]
-        .into_iter()
-        .find_map(|name| crate::wire::resolve_program(root, name, None).ok())
-        .map(Ok)
-        .unwrap_or_else(|| declared_runtime(root))?;
-    crate::commands::query(root, &runner, "selected-host-config-v1", &json!(ENTRY))
+    branch(
+        root.join(ENTRY).try_exists().map_err(|e| e.to_string())?,
+        || {
+            let resolve = |name| crate::wire::resolve_program(root, name, None).ok();
+            let runner = process_record(resolve(".chrono-harness/bin/chrono-harness"), || {
+                process_record(resolve("chrono-harness"), || declared_runtime(root))
+            })?;
+            crate::commands::query(root, &runner, "selected-host-config-v1", &json!(ENTRY))
+        },
+        || Ok(Value::Null),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -293,6 +363,7 @@ impl Registry {
         Ok(view)
     }
 
+    // verus-boundary 043529f20873b78e61ce72f984a0ea05706764eda22b8dd669a8517b4b57c9cb Project the Filemap row, observed image and native-impact-v1 transport into first_match and query_filemap.
     pub(crate) fn native_filemap_impact(
         &self,
         root: &Path,
@@ -302,21 +373,24 @@ impl Registry {
     ) -> Result<Value, String> {
         let binding = self.judges()["judges"]
             .as_array()
-            .and_then(|rows| rows.iter().find(|j| j["id"] == "filemap"))
+            .and_then(|rows| first_match(rows, |j| j["id"] == "filemap").map(|i| &rows[i]))
             .ok_or("E_COLLECTION_INPUT: registered Filemap judge missing")?;
         let path = crate::wire::resolve_program(
             root,
             binding["executable"].as_str().ok_or("Filemap executable")?,
             None,
         )?;
-        if binding["sha256"] != crate::wire::file_identity(&path)?.0 {
-            return Err("E_COLLECTION_INPUT: local Filemap executable digest differs".into());
-        }
-        let result = query(
-            root,
-            &path,
-            "native-impact-v1",
-            &json!({"request":request,"native_request_id":native_request_id,"registration":native_view}),
+        let result = query_filemap(
+            binding["sha256"].as_str(),
+            &crate::wire::file_identity(&path)?.0,
+            || {
+                query(
+                    root,
+                    &path,
+                    "native-impact-v1",
+                    &json!({"request":request,"native_request_id":native_request_id,"registration":native_view}),
+                )
+            },
         )?;
         result
             .get("impact")
@@ -376,6 +450,7 @@ impl Registry {
             .cloned()
             .ok_or("registration effective inputs missing".into())
     }
+    // verus-boundary 13ace66a0096b8f2c066e5d57ca84113b6b33b3b8088a039c6b9cfba1bb3f3df Select the launch directory through branch and check the project-evidence-v1 reply with require_all.
     pub(crate) fn evidence_reply(
         &self,
         root: &Path,
@@ -383,22 +458,22 @@ impl Registry {
         evidence: Value,
     ) -> Result<Value, String> {
         let program = installed(root, self.config())?;
-        let launch_directory;
-        let cwd = if evidence["mode"] == "live" {
-            launch_directory = std::env::current_dir().map_err(|e| e.to_string())?;
-            launch_directory.as_path()
-        } else {
-            root
-        };
+        let launch_directory = branch(
+            evidence["mode"] == "live",
+            || std::env::current_dir().map(Some).map_err(|e| e.to_string()),
+            || Ok(None),
+        )?;
+        let cwd = launch_directory.as_deref().unwrap_or(root);
         let reply = query(
             cwd,
             &program,
             "project-evidence-v1",
             &json!({"request":req,"view":self.view,"evidence":evidence}),
         )?;
-        if reply["request_id"] != req.request_id {
-            return Err("E_PROTOCOL: registration project evidence identity".into());
-        }
+        require_all(
+            &[reply["request_id"] == req.request_id],
+            "E_PROTOCOL: registration project evidence identity",
+        )?;
         Ok(reply)
     }
 }
@@ -411,6 +486,7 @@ pub(super) struct Observations {
 
 #[cfg(not(verus_keep_ghost))]
 impl Observations {
+    // verus-boundary ba2c81f9a0f3a1cb2eed664391a8600ad62f26b57c4204889b442ebef8436dfa Decode the two Git fact objects and transfer process arrays to merge_processes.
     fn record(&mut self, reader: &mut Reader, mut external: Value) -> Result<(), String> {
         let mut original = reader.observation()?;
         let local = original
@@ -419,30 +495,36 @@ impl Observations {
         let remote = external
             .as_object_mut()
             .ok_or("E_GIT_FACTS: missing registration binding")?;
-        let Some(Value::Array(local_rows)) = local.remove("processes") else {
-            return Err("E_GIT_FACTS: missing projects processes".into());
-        };
-        let Some(Value::Array(remote_rows)) = remote.remove("processes") else {
-            return Err("E_GIT_FACTS: missing registration processes".into());
-        };
-        if local != remote {
-            return Err("E_GIT_FACTS: registration and projects bindings differ".into());
-        }
-        self.extra = Some((local_rows.len(), remote_rows));
+        let local_rows = local
+            .remove("processes")
+            .and_then(|v| v.as_array().map(Vec::len));
+        let remote_rows = remote.remove("processes").and_then(|v| match v {
+            Value::Array(rows) => Some(rows),
+            _ => None,
+        });
+        self.extra = Some(merge_processes(local == remote, local_rows, remote_rows)?);
         Ok(())
     }
+    // verus-boundary 8782feb9f733c9e7217cee6865fb3a6cfdce152d9fcce3052642a39723657c4f Splice recorded JSON process rows into Reader output after checking the insertion offset.
     pub fn finish(self, reader: &mut Reader) -> Result<Value, String> {
         let mut original = reader.observation()?;
-        if let (Some((offset, extra)), Some(processes)) =
-            (self.extra, original["processes"].as_array_mut())
-        {
+        process_observation(self.extra, |(offset, extra)| -> Result<(), String> {
+            let processes = original["processes"]
+                .as_array_mut()
+                .ok_or("E_GIT_FACTS: missing projects processes")?;
+            require_all(
+                &[offset <= processes.len()],
+                "E_GIT_FACTS: invalid process offset",
+            )?;
             processes.splice(offset..offset, extra);
-        }
+            Ok(())
+        })?;
         Ok(original)
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 54e6ce95c3ea9b7d690214ac7f02bca3d03d88cd3163c6160ba1b12844db709c Supply the two snapshots and project-views-v1 JSON to admit_project_view, process_observation and registration_result.
 pub(super) fn views(
     req: &Request,
     reader: &mut Reader,
@@ -468,20 +550,16 @@ pub(super) fn views(
                 .as_object_mut()
                 .and_then(|v| v.remove("git_facts"))
                 .filter(|v| !v.is_null());
-            let result = match observation {
-                Some(extra) => observations.record(reader, extra),
-                None => Ok(()),
-            };
+            let result =
+                process_observation(observation, |extra| observations.record(reader, extra))
+                    .map(|_| ());
             (reply, result)
         },
         |reply| {
-            if let Some(error) = reply.get("error") {
-                return Err(error
-                    .as_str()
-                    .ok_or("invalid project registration error")?
-                    .into());
-            }
-            Registry::from_reply(reply)
+            let error = reply.get("error").map(|v| v.as_str().map(str::to_owned));
+            registration_result(error.as_ref().map(|e| e.as_deref()), || {
+                Registry::from_reply(reply)
+            })
         },
     )
 }

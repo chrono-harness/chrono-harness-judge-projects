@@ -71,6 +71,30 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
+/// Require every supplied observation, in particular before accepting retained evidence.
+pub fn require_all<'a>(facts: &[bool], error: &'a str) -> (out: Result<(), &'a str>)
+    ensures out.is_ok() == (forall|i:int| 0 <= i < facts.len() ==> #[trigger] facts[i]),
+        out.is_err() ==> out == Err::<(), &str>(error),
+{
+    let mut i = 0;
+    while i < facts.len()
+        invariant i <= facts.len(), forall|j:int| 0 <= j < i ==> #[trigger] facts[j],
+        decreases facts.len() - i,
+    {
+        if !facts[i] { assert(!facts[i as int]); return Err(error); }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Choose the single permitted effect without evaluating the other branch.
+pub fn branch<T,F,G>(condition: bool, yes: F, no: G) -> (out: T)
+    where F: FnOnce() -> T, G: FnOnce() -> T,
+    requires condition ==> yes.requires(()), !condition ==> no.requires(()),
+    ensures if condition { yes.ensures((),out) } else { no.ensures((),out) },
+{
+    if condition { yes() } else { no() }
+}
 #[verifier::prophetic]
 pub open spec fn completed_steps<S, E, F: Fn(S, usize) -> Result<S, E>>(
     step: F, start: S, states: Seq<S>,

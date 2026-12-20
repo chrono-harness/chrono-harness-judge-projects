@@ -38,6 +38,21 @@ mod judge_response;
 verus! {
 #[cfg(verus_keep_ghost)]
 fn native_registration_rejects_missing_or_stale_inputs() {
+    use state::registration::{platform_selector, query_filemap, merge_processes};
+    let old = platform_selector(Some("chrono-git-configs/v3"));
+    let other = platform_selector(None);
+    assert(old && !other);
+    let changed_image = query_filemap(Some("other"), "actual",
+        || -> (r:Result<(),String>) requires false, { Ok(()) });
+    assert(changed_image.is_err());
+    let stale_rows = merge_processes(false,Some(1),Some(vec![1u8]));
+    let missing_rows = merge_processes::<u8>(true,Some(0),None);
+    let current_rows = merge_processes(true,Some(2),Some(vec![7u8]));
+    assert(stale_rows.is_err() && missing_rows.is_err());
+    assert(current_rows matches Ok((n, rows)) && n == 2 && rows@[0] == 7);
+    let rejected = state::require_all(&[true,false,true],"invalid");
+    let valid = state::require_all(&[true,true],"invalid");
+    assert(rejected.is_err() && valid.is_ok());
     use state::registration::{native_identity, native_inputs, registration_tool, registry_ack};
     let missing = native_identity(None, "id", true);
     let stale = native_identity(Some("id"), "id", false);
