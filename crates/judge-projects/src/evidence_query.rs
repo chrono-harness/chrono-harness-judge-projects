@@ -251,6 +251,14 @@ pub fn bind_tool_consumers(
     });
 }
 
+/// Registration reads only execution_plans from the interpreted FILEMAP when
+/// rebuilding a unit graph. Keep malformed plans visible to its typed decoder.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 8005be5b16f5c445cbe7c9bfb0d10804780dbab53c867a397eccda09473e9409 Project the unmodified Serde execution_plans field for the Routes declaration reader.
+pub fn unit_filemap(filemap: &Value) -> Value {
+    json!({"execution_plans":filemap["execution_plans"]})
+}
+
 /// Compare the original platform declaration and the effective declaration used for the unit plan.
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary ca15b78eb1143a8a7d856bab1614b703a021aeb2782ec7aec54aa2be6ccaaa29 Supply serde_json object types and equality observations to unit_declarations.
