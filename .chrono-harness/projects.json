@@ -58,19 +58,8 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
-        }
-      },
-      "language": "rust"
-    },
-    {
-      "id": "judge-projects-tests",
-      "kind": "test",
-      "manifest": "crates/judge-projects-tests/Cargo.toml",
-      "lockfile": "crates/judge-projects-tests/Cargo.lock",
-      "root": "crates/judge-projects-tests",
-      "tests_for": "judge-projects",
-      "actions": {
-        "verify_languages": {
+        },
+        "verify_languages_tests": {
           "operation": "verify.project-languages-tests",
           "tool": "verus",
           "argv": [
@@ -92,7 +81,7 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
-        "verify_state": {
+        "verify_state_tests": {
           "operation": "verify.project-state-tests",
           "tool": "verus",
           "argv": [
@@ -113,7 +102,18 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
-        },
+        }
+      },
+      "language": "rust"
+    },
+    {
+      "id": "judge-projects-tests",
+      "kind": "test",
+      "manifest": "crates/judge-projects-tests/Cargo.toml",
+      "lockfile": "crates/judge-projects-tests/Cargo.lock",
+      "root": "crates/judge-projects-tests",
+      "tests_for": "judge-projects",
+      "actions": {
         "execute": {
           "operation": "projects.owner-check",
           "tool": "bash",

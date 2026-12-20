@@ -28,7 +28,9 @@ pub trait Conflict {
 pub struct Resource;
 impl Conflict for Resource {
     open spec fn related(&self, a: &String, b: &String) -> bool { a@ == b@ }
-    fn conflicts(&self, a: &String, b: &String) -> (same: bool) {
+    fn conflicts(&self, a: &String, b: &String) -> (same: bool)
+        ensures same == (a@ == b@),
+    {
         a.as_str() == b.as_str()
     }
 }
