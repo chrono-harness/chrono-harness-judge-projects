@@ -20,7 +20,7 @@ pub(crate) fn ensure_session<T, E, F>(session: &mut Option<T>, open: F) -> (resu
     ensures result.is_ok() == final(session).is_some(),
         old(session).is_some() ==> *final(session) == *old(session),
         old(session).is_none() ==> match result {
-            Ok(()) => final(session) matches Some(value) && open.ensures((), Ok(*value)),
+            Ok(()) => *final(session) matches Some(value) && open.ensures((), Ok(value)),
             Err(e) => open.ensures((), Err(e)),
         },
 {
