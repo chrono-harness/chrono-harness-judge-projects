@@ -14,6 +14,25 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn ensure_session<T, E, F>(session: &mut Option<T>, open: F) -> (result: Result<(), E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires old(session).is_none() ==> open.requires(()),
+    ensures result.is_ok() == final(session).is_some(),
+        old(session).is_some() ==> *final(session) == *old(session),
+        old(session).is_none() ==> match result {
+            Ok(()) => final(session) matches Some(value) && open.ensures((), Ok(*value)),
+            Err(e) => open.ensures((), Err(e)),
+        },
+{
+    if session.is_some() { return Ok(()); }
+    let opened = open();
+    assert(open.ensures((), opened));
+    match opened {
+        Ok(value) => { *session = Some(value); Ok(()) }
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn receipt_section(name: &str) -> (selected: bool)
     ensures selected == (name@ == "blocked"@ || name@ == "executed"@),
 {
@@ -230,6 +249,7 @@ pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
 
 /// Keep the serde_json map's own order, including when a report has other fields.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5a10922338d745c1a99892d13e23b8a77f16e207ba944f057fb839e8c8336fe1 Expose the serde_json sections selected by receipt_section to try_steps in original map and array order.
 fn map_receipts(
     result: &mut Value,
     transform: impl FnMut(&mut Value) -> Result<(), String>,
@@ -265,6 +285,7 @@ fn map_receipts(
 
 /// Publish a self-contained result using the Runner's lossless process encoding.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9b517975003105124c9b04dce94e53cb51b0a2da86cd47049b47e7d2813563d6 Serialize the typed report and supply the process encoder to map_receipts.
 pub fn pack_results_with(
     results: &Results,
     mut compact: impl FnMut(Value) -> Result<Value, String>,
@@ -279,26 +300,22 @@ pub fn pack_results_with(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 95bf5a542d944eb0d2d6fe65862f6477589d224d6fe7a09d2937050b5223a54c Forward compact-process calls over the Runner session acquired by ensure_session.
 pub(crate) fn pack_results(root: &Path, runner: &Path, results: &Results) -> Result<Value, String> {
     let mut session = None;
     let value = pack_results_with(results, |process| {
-        let client = match &mut session {
-            Some(client) => client,
-            slot => slot.insert(crate::runtime_session::Session::open(
-                root,
-                runner,
-                "retained-artifacts-v1",
-            )?),
-        };
+        ensure_session(&mut session, || {
+            crate::runtime_session::Session::open(root, runner, "retained-artifacts-v1")
+        })?;
+        let client = session.as_mut().expect("session was opened");
         client.call(json!({"operation":"compact-process","process":process}))
     })?;
-    if let Some(session) = session {
-        session.close()?;
-    }
+    crate::verified_state::process_observation(session, crate::runtime_session::Session::close)?;
     Ok(value)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 163a751d822a20bf3a50fa7e00c94cfe14aab4912edf104ed295855a730efa5f Pass the JSON encoding tag to transform_receipt and deserialize the expanded results.
 pub fn restore_results_with(
     mut value: Value,
     mut expand: impl FnMut(Value) -> Result<Value, String>,
@@ -313,26 +330,23 @@ pub fn restore_results_with(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2f7d70ce735c39d777f6230f027b2c6f16118493d61df10f3a3c14c76c804d7e Decode the report, supply the Runner expand-record session and encode the verified report_passed result.
 pub fn read_results(input: impl Read) -> Result<Value, String> {
     let value = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let mut session = None;
     let results = restore_results_with(value, |record| {
-        let client = match &mut session {
-            Some(client) => client,
-            slot => {
-                let root = std::env::current_dir().map_err(|e| e.to_string())?;
-                slot.insert(crate::runtime_session::Session::open(
-                    &root,
-                    &crate::host_runner(&root)?,
-                    "judge-evidence-v1",
-                )?)
-            }
-        };
+        ensure_session(&mut session, || {
+            let root = std::env::current_dir().map_err(|e| e.to_string())?;
+            crate::runtime_session::Session::open(
+                &root,
+                &crate::host_runner(&root)?,
+                "judge-evidence-v1",
+            )
+        })?;
+        let client = session.as_mut().expect("session was opened");
         client.call(json!({"operation":"expand-record","record":record}))
     })?;
-    if let Some(session) = session {
-        session.close()?;
-    }
+    crate::verified_state::process_observation(session, crate::runtime_session::Session::close)?;
     Ok(json!({"passed":results.passed(),"results":results}))
 }
 

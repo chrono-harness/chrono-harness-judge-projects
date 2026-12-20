@@ -1226,6 +1226,20 @@ fn report_limit_precedes_expansion_and_encoding_errors() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn only_the_first_receipt_opens_a_session() {
+    let mut session = None;
+    let failed = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8, u8>)
+        ensures out == Err::<u8, u8>(9), { Err(9) });
+    assert(failed == Err::<(),u8>(9) && session.is_none());
+    let opened = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8,u8>)
+        ensures out == Ok::<u8,u8>(5), { Ok(5) });
+    assert(opened.is_ok() && session == Some(5));
+    let reused = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8,u8>)
+        requires false, { Err(8) });
+    assert(reused.is_ok() && session == Some(5));
+}
+
+#[cfg(verus_keep_ghost)]
 fn retained_process_precedes_the_compactor() {
     let absent = state::process_observation(None, |_r: u8| -> (out: Result<u8,u8>) requires false, { Err(1) });
     let observed = state::process_observation(Some(2u8), |r: u8| -> (out: Result<u8,u8>)
