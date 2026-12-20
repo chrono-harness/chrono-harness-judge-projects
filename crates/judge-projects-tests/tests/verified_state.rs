@@ -1172,6 +1172,31 @@ fn disposal_preserves_unconsumed_and_incomplete_pairs() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn missing_registered_report_must_not_fall_back_to_live_input() {
+    let missing = state::read_report((), Some(1u8), 40,
+        |_reader: (), id: u8| -> (out: Result<u64, u8>) ensures out == Err::<u64, u8>(id), { Err(id) },
+        |_reader: (), limit: u64| -> (out: Result<u64, u8>) requires false, { Ok(limit) });
+    let live = state::read_report((), None, 40,
+        |_reader: (), id: u8| -> (out: Result<u64, u8>) requires false, { Err(id) },
+        |_reader: (), limit: u64| -> (out: Result<u64, u8>) ensures out == Ok::<u64, u8>(limit), { Ok(limit) });
+    assert(missing == Err::<u64,u8>(1) && live == Ok::<u64,u8>(40));
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_limit_precedes_expansion_and_encoding_errors() {
+    let forbidden = |_value: u8| -> (out: Result<u8, String>) requires false, { Ok(0) };
+    let too_big = state::report_payload(1u8, 3, 2, "limit", Some(true), forbidden);
+    let invalid = state::report_payload(1u8, 2, 2, "limit", Some(false), forbidden);
+    let inline = state::report_payload(1u8, 2, 2, "limit", None, forbidden);
+    let expanded = state::report_payload(1u8, 2, 2, "limit", Some(true),
+        |value: u8| -> (out: Result<u8, String>) requires value == 1, ensures out == Ok::<u8,String>(8),
+        { Ok(8) });
+    assert(too_big matches Err(e) && e@ == "limit"@);
+    assert(invalid matches Err(e) && e@ == "E_COLLECTION_INPUT: unsupported report encoding"@);
+    assert(inline == Ok::<u8,String>(1) && expanded == Ok::<u8,String>(8));
+}
+
+#[cfg(verus_keep_ghost)]
 fn retained_process_precedes_the_compactor() {
     let absent = state::process_observation(None, |_r: u8| -> (out: Result<u8,u8>) requires false, { Err(1) });
     let observed = state::process_observation(Some(2u8), |r: u8| -> (out: Result<u8,u8>)

@@ -515,6 +515,41 @@ pub(crate) fn within_collection_bound(bytes: u64, bound: u64) -> (accepted: bool
     bytes <= bound
 }
 
+/// Replay reads the registered artifact. A live read uses the configured byte limit.
+pub fn read_report<C, A, T, E, R, L>(reader: C, artifacts: Option<A>, limit: u64, retained: R, live: L)
+    -> (out: Result<T, E>)
+    where R: FnOnce(C, A) -> Result<T, E>, L: FnOnce(C, u64) -> Result<T, E>,
+    requires forall|a: A| artifacts == Some(a) ==> #[trigger] retained.requires((reader, a)),
+        artifacts.is_none() ==> live.requires((reader, limit)),
+    ensures match artifacts {
+        Some(a) => retained.ensures((reader, a), out),
+        None => live.ensures((reader, limit), out),
+    },
+{
+    match artifacts { Some(a) => retained(reader, a), None => live(reader, limit) }
+}
+
+/// Reject oversized reports before decoding any embedded process streams.
+pub fn report_payload<T, F>(
+    report: T, bytes: u64, limit: u64, bound_error: &str, encoding: Option<bool>, expand: F,
+) -> (result: Result<T, String>)
+    where F: FnOnce(T) -> Result<T, String>,
+    requires bytes <= limit && encoding == Some(true) ==> expand.requires((report,)),
+    ensures if bytes > limit { result matches Err(e) && e@ == bound_error@ }
+        else { match encoding {
+            None => result == Ok::<T, String>(report),
+            Some(true) => expand.ensures((report,), result),
+            Some(false) => result matches Err(e) && e@ == "E_COLLECTION_INPUT: unsupported report encoding"@,
+        } },
+{
+    if !within_collection_bound(bytes, limit) { return Err(bound_error.to_string()); }
+    match encoding {
+        None => Ok(report),
+        Some(true) => expand(report),
+        Some(false) => Err("E_COLLECTION_INPUT: unsupported report encoding".to_string()),
+    }
+}
+
 /// Report values reach this wrapper through their decoded structural equality.
 pub(crate) fn consistent_observation(previous_matches: Option<bool>) -> (ok: bool)
     ensures ok == (previous_matches != Some(false)),

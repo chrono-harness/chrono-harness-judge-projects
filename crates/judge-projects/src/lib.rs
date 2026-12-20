@@ -584,6 +584,7 @@ fn execute(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 88a9c00da84803f0ab1ccb6c23199b74b8bc21816c7062b49276375934eb3ce1 Expose the UTF-8 and Unicode observations of each delimited line to first_coverage_line and coverage_detail.
 fn reported_coverage_cause(bytes: &[u8], complete: bool) -> Option<&str> {
     verified_state::first_coverage_line(bytes, complete, |start, end| {
         let line = &bytes[start..end];
@@ -677,6 +678,7 @@ fn execute_operation(
 }
 /// Validate the caller's affected pairs in a fixed project registry.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e4d24ee80c8a12b48b2a27088f43555a4ce17f591f74a9fe3a1ba644e9be6a68 Read the process working directory for the standalone registry query.
 pub fn check_pairs(input: impl std::io::Read) -> Result<(), String> {
     check_pairs_with(input, |registry| {
         let root = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -685,6 +687,7 @@ pub fn check_pairs(input: impl std::io::Read) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 35819e7e23bbddcffbccafd1c80758b76bc0d9213bc9bbc3c71bb1b7a4705f41 Deserialize the owner query and pass the validated registry to selected_pairs and dedicated_pair.
 pub fn check_pairs_with(
     input: impl std::io::Read,
     validate: impl FnOnce(&Value) -> Result<(), String>,
@@ -752,6 +755,7 @@ fn snapshot_with_reader(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7191a91e68b2d41842993b6065e7be7624aff258e575c15e49a7b31d669a351a Render the first missing or failing test returned by uncovered_test.
 fn check_selected_coverage(
     selected: &[String],
     results: &BTreeMap<String, String>,
@@ -1580,6 +1584,7 @@ fn validate_unit_report(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f5379db42f47ddb04a8c815065d4a2d915f3a6703150ad98ae3c9266f0f12e6d Forward the original path and transport coordinates to read-artifact-text.
 fn artifact_text(
     originals: &mut runtime_session::Session,
     path: &str,
@@ -1594,20 +1599,26 @@ fn artifact_text(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ae190158c699bc9c119b5fb3665753682370499154e56a898566c723f6028577 Supply Runner's retained-artifact and bounded-read calls to read_report.
 fn report_bytes(
     originals: &mut runtime_session::Session,
     path: &str,
     artifacts: Option<&Value>,
     limit: u64,
 ) -> Result<Vec<u8>, String> {
-    if let Some(artifacts) = artifacts {
-        return artifact_text(originals, path, artifacts, None);
-    }
-    originals
-        .call::<String>(json!({
-            "operation":"read-bounded-text","path":path,"limit":limit
-        }))
-        .map(String::into_bytes)
+    verified_state::read_report(
+        originals,
+        artifacts,
+        limit,
+        |originals, artifacts| artifact_text(originals, path, artifacts, None),
+        |originals, limit| {
+            originals
+                .call::<String>(json!({
+                    "operation":"read-bounded-text","path":path,"limit":limit
+                }))
+                .map(String::into_bytes)
+        },
+    )
 }
 
 /// Validate the transported original context and declared input closure for
@@ -1888,6 +1899,7 @@ fn append_unit_warnings(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 346a2b1f47324f38324355c39efa9604ca35f539f5845d2590d6722ce93088ab Pass the Runner transport size, encoding tag and expansion call to report_payload.
 fn read_unit_report(
     reader: &mut runtime_session::Session,
     original: &[u8],
@@ -1898,16 +1910,12 @@ fn read_unit_report(
     let bytes = reader.call(json!({
         "operation":"report-transport-bytes", "report":report, "metadata_bytes":original.len()
     }))?;
-    if !verified_state::within_collection_bound(bytes, limit) {
-        return Err(bound_error.into());
-    }
-    match report.get("report_encoding") {
-        None => Ok(report),
-        Some(encoding) if encoding == "chrono-scoped-report/v1" => {
-            reader.call(json!({"operation":"expand-scoped-report","report":report}))
-        }
-        Some(_) => Err("E_COLLECTION_INPUT: unsupported report encoding".into()),
-    }
+    let encoding = report
+        .get("report_encoding")
+        .map(|e| e == "chrono-scoped-report/v1");
+    verified_state::report_payload(report, bytes, limit, bound_error, encoding, |report| {
+        reader.call(json!({"operation":"expand-scoped-report","report":report}))
+    })
 }
 /// Revalidate the original source closure for every complete consumer, without historical execution.
 #[cfg(not(verus_keep_ghost))]
@@ -2179,6 +2187,7 @@ fn validate_retained_response(req: &Request, response: &Response) -> Result<(), 
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a9e41deafe90d78a820d55629ae007a975c4e2d40615bfa13cf43549649aae5b Resolve the native path chosen by runner_program from the host configuration.
 pub fn host_runner(root: &Path) -> Result<std::path::PathBuf, String> {
     let config = registration::host_config(root)?;
     crate::wire::resolve_program(
@@ -2189,6 +2198,7 @@ pub fn host_runner(root: &Path) -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0c194cea643d1358a7011de84b60e06d6216319d867d990b369cd4eda7b4fbfd Decode the request and write the judge response as the original-decision JSON envelope.
 pub fn evaluate_original(
     input: impl std::io::Read,
     mut output: impl std::io::Write,
