@@ -100,11 +100,13 @@ impl Session {
         self.call(serde_json::json!({"operation":"decode-json","text":text}))
     }
 
-    // verus-boundary aa2547b904274270351d3c236898c210c6b9462898e2df0f4fe39bcd01dbb333 Drop stdin and submit the child wait status to session_exit.
+    // verus-boundary 7b7391c207196ef8ab7307235df302aa58c8939c8b74913edf7a6d83201ad18a Drop stdin and submit the child wait status to session_exit.
     pub fn close(mut self) -> Result<(), String> {
         drop(self.input.take());
         let status = self.child.wait().map_err(|e| e.to_string())?;
-        session_exit(status.success(), || format!("{} exited {status}", self.name))
+        session_exit(status.success(), || {
+            format!("{} exited {status}", self.name)
+        })
     }
 }
 #[cfg(not(verus_keep_ghost))]
