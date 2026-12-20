@@ -430,10 +430,10 @@ pub fn resource_check<F:FnOnce()->bool>(ready:bool,running:usize,limit:usize,ove
 pub fn finish_or_hold<T,F:FnOnce(T)->Result<(),String>>(state:T,keep:bool,finish:F)
     -> (out:Result<Option<T>,String>)
     requires !keep ==> finish.requires((state,)),
-    ensures if keep { out == Ok::<_,String>(Some(state)) } else { match out {
-        Ok(value) => value.is_none() && finish.ensures((state,),Ok(())),
-        Err(e) => finish.ensures((state,),Err(e)),
-    }},
+    ensures if keep { out == Ok::<_,String>(Some(state)) } else {
+        exists|r:Result<(),String>| #[trigger] finish.ensures((state,),r)
+            && out == match r { Ok(()) => Ok(None), Err(e) => Err(e) }
+    },
 {
     if keep { return Ok(Some(state)); }
     let result = finish(state);

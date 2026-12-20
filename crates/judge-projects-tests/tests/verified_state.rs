@@ -740,6 +740,9 @@ fn capacity_and_failed_dependencies_change_different_sets() {
     let held = finish_or_hold(2u8,true,|s:u8| -> (r:Result<(),String>) requires false, { Ok(()) });
     assert(waiting_action == (None,false) && blocked_action == (Some(3u8),true));
     assert(held == Ok::<_,String>(Some(2u8)));
+    let failed = finish_or_hold(4u8,false,|s:u8| -> (r:Result<(),String>)
+        ensures r matches Err(e) && e@ == "failed"@, { Err("failed".to_string()) });
+    assert(failed matches Err(e) && e@ == "failed"@);
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut pending = std::collections::BTreeSet::new();
     let mut running = std::collections::BTreeSet::new();
