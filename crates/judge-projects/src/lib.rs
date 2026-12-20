@@ -17,6 +17,44 @@ use verified_state::process_record;
 use super::path_components::Status;
 
 verus! {
+pub fn unit_projection<N,T,F,G>(native:Option<N>, platform:F, local:G)
+    -> (out:Result<Option<T>,String>)
+    where F:FnOnce(N)->Result<T,String>, G:FnOnce()->Result<Option<T>,String>,
+    requires native.is_none() ==> local.requires(()),
+        forall|n:N| native == Some(n) ==> #[trigger] platform.requires((n,)),
+    ensures match native {
+        None => local.ensures((),out),
+        Some(n) => exists|r:Result<T,String>| #[trigger] platform.ensures((n,),r)
+            && out == match r { Ok(t) => Ok(Some(t)), Err(e) => Err(e) },
+    },
+{
+    match native {
+        None => local(),
+        Some(n) => {
+            let r = platform(n);
+            assert(platform.ensures((n,),r));
+            match r { Ok(t) => Ok(Some(t)), Err(e) => Err(e) }
+        },
+    }
+}
+
+pub fn checked_process<T,F>(receipt:Option<T>,check:F) -> (out:Result<(),()>)
+    where F:FnOnce(T)->bool,
+    requires forall|r:T| receipt == Some(r) ==> #[trigger] check.requires((r,)),
+    ensures match receipt { None => out.is_err(), Some(r) => check.ensures((r,),out.is_ok()) },
+{
+    match receipt {
+        None => Err(()),
+        Some(r) => if check(r) { Ok(()) } else { Err(()) },
+    }
+}
+
+pub fn contribution(mode:Option<&str>, actual:Option<&str>, unit:&str, no_integration:bool, completion:Option<&str>) -> (ok:bool)
+    ensures ok == (field_text(mode) == Some("contribution"@) && field_text(actual) == Some(unit@)
+        && no_integration && field_text(completion) == Some("pending collection"@)),
+{
+    has_text(mode,"contribution") && has_text(actual,unit) && no_integration && has_text(completion,"pending collection")
+}
 pub fn retained_status(status:&Status, errors:bool, warnings:bool) -> (valid:bool)
     ensures valid == match *status {
         Status::Pass => !errors && !warnings, Status::Warn => !errors && warnings,
@@ -1162,6 +1200,7 @@ fn collect_reports(
 /// original coordinates; only typed endpoint and declaration projections are
 /// compared with the current collection request.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 539dfb70fee910e6c9eb0c02069077eaff653ec40ab1b1df3f55b232b65d89b5 Adapt retained-judges, Routes, Registration and Filemap protocol fields to unit_projection, report_identity, unchanged_checkout, contribution, unit_plan_receipt, checked_process and require_all.
 fn validate_unit_report(
     originals: &mut runtime_session::Session,
     reader: &mut runtime_session::Session,
@@ -1184,16 +1223,20 @@ fn validate_unit_report(
     let top_request: Request = serde_json::from_value(report["request"].clone())
         .map_err(|e| format!("E_COLLECTION_INPUT: retained request: {e}"))?;
     reader.call::<()>(json!({"operation":"validate-request","request":&top_request}))?;
-    if top_request.scope
-        != Some(wire::Scope::Unit {
-            unit: unit.to_owned(),
-        })
-        || report["request_digest"] != wire::digest(&top_request)?
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: retained request digest differs: {unit}"
-        ));
-    }
+    let wrong_request = |e| format!("{e}: retained request digest differs: {unit}");
+    require_all(
+        &[top_request.scope
+            == Some(wire::Scope::Unit {
+                unit: unit.to_owned(),
+            })],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(wrong_request)?;
+    require_all(
+        &[report["request_digest"] == wire::digest(&top_request)?],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(wrong_request)?;
     evidence_query::validate_unit_environment(report)?;
     let resolved: Value = originals.call(
         json!({"operation":"resolve-map","artifacts":report["artifacts"],"closure":closure}),
@@ -1202,83 +1245,86 @@ fn validate_unit_report(
     let records = report["judges"]
         .as_array()
         .ok_or("E_COLLECTION_INPUT: judge records missing")?;
-    let supplied_view = records
-        .iter()
-        .find(|row| row["id"] == "registration")
+    let supplied_view = first_match(records, |row| row["id"] == "registration")
+        .map(|i| &records[i])
         .and_then(|row| row["response"]["outputs"].get("registration_view"))
         .ok_or(
             "E_COLLECTION_INPUT: registration judge missing required output registration_view",
         )?;
-    let native_registry = native
-        .map(|source| {
-            registrations.native_unit(
-                declaration_root,
-                &top_request,
-                report,
-                &source["selection"],
-                supplied_view,
-                artifacts,
-                transport,
-            )
-        })
-        .transpose()?;
+    let native_registry = process_observation(native, |source| {
+        registrations.native_unit(
+            declaration_root,
+            &top_request,
+            report,
+            &source["selection"],
+            supplied_view,
+            artifacts,
+            transport,
+        )
+    })?;
     let local_registry = registrations;
     let registrations = native_registry.as_ref().unwrap_or(local_registry);
-    let expected_runner = if native.is_some() {
-        registrations.config()["runner"]["sha256"]
-            .as_str()
-            .ok_or("E_COLLECTION_INPUT: native runner digest missing")?
-    } else {
-        &req.runner.sha256
-    };
-    let expected_registry = if native.is_some() {
-        &top_request.registries.digest
-    } else {
-        &req.registries.digest
-    };
-
-    if report["schema_version"] != 1
-        || report["scope"] != "configured-judges"
-        || report["execution_scope"] != json!({"kind":"unit","unit":unit})
-        || !report_identity(
-            [
-                report["base"].as_str(),
-                report["candidate"].as_str(),
-                report["candidate_tree"].as_str(),
-                report["registry_digest"].as_str(),
-                report["context_digest"].as_str(),
-            ],
-            UnitIdentity {
-                base: &req.base.commit,
-                candidate: &req.candidate.commit,
-                tree: &req.candidate.tree,
-                registry: expected_registry,
-                context: &req.context.sha256,
-            },
-        )
-        || report["delta"] != json!(req.delta)
-        || report["base_snapshot"] != json!(top_request.base.root)
-        || report["report_path"] != top_request.observations["report_path"]
-        || top_request.observations["report_path"]
-            != format!(
+    let (expected_runner, expected_registry) = branch(
+        native.is_some(),
+        || {
+            let pinned = registrations.config()["runner"]["sha256"]
+                .as_str()
+                .ok_or("E_COLLECTION_INPUT: native runner digest missing")?;
+            Ok::<_, String>((pinned, &top_request.registries.digest))
+        },
+        || Ok((req.runner.sha256.as_str(), &req.registries.digest)),
+    )?;
+    let summary_error = "E_COLLECTION_INPUT: original report/root/run/runner summary differs";
+    require_all(
+        &[
+            report["schema_version"] == 1,
+            report["scope"] == "configured-judges",
+            report["execution_scope"] == json!({"kind":"unit","unit":unit}),
+            report_identity(
+                [
+                    report["base"].as_str(),
+                    report["candidate"].as_str(),
+                    report["candidate_tree"].as_str(),
+                    report["registry_digest"].as_str(),
+                    report["context_digest"].as_str(),
+                ],
+                UnitIdentity {
+                    base: &req.base.commit,
+                    candidate: &req.candidate.commit,
+                    tree: &req.candidate.tree,
+                    registry: expected_registry,
+                    context: &req.context.sha256,
+                },
+            ),
+            report["delta"] == json!(req.delta),
+            report["base_snapshot"] == json!(top_request.base.root),
+            report["report_path"] == top_request.observations["report_path"],
+        ],
+        summary_error,
+    )?;
+    require_all(
+        &[
+            top_request.observations["report_path"]
+                == format!(
                 "{}run-{}.json",
                 top_request.observations["preparation"]["request"]["native_artifacts"]["directory"]
                     .as_str()
                     .unwrap_or(".chrono-harness/state/"),
                 wire::digest(&top_request.observations["run"])?
-            )
-        || top_request.runner.version != req.runner.version
-    {
-        return Err("E_COLLECTION_INPUT: original report/root/run/runner summary differs".into());
-    }
-    if report["runner"]["sha256"] != expected_runner
-        || top_request.runner.sha256 != expected_runner
-        || report["judge_sha256"].as_str().is_none()
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: executable pins differ: {unit}"
-        ));
-    }
+            ),
+            top_request.runner.version == req.runner.version,
+        ],
+        summary_error,
+    )?;
+    require_all(
+        &[
+            report["runner"]["sha256"] == expected_runner,
+            top_request.runner.sha256 == expected_runner,
+            report["judge_sha256"].as_str().is_some(),
+        ],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(|e| format!("{e}: executable pins differ: {unit}"))?;
     let judges_cfg = registrations.judges()["judges"]
         .as_array()
         .ok_or("E_COLLECTION_INPUT: configured judges missing")?;
@@ -1287,11 +1333,8 @@ fn validate_unit_report(
         .map(|j| json!({"id":j["id"],"sha256":j["sha256"]}))
         .collect();
     let judge_pin = wire::digest(&pins)?;
-    if report["judge_sha256"] != judge_pin {
-        return Err(format!(
-            "E_COLLECTION_INPUT: configured judge pins differ: {unit}"
-        ));
-    }
+    require_all(&[report["judge_sha256"] == judge_pin], "E_COLLECTION_INPUT")
+        .map_err(|e| format!("{e}: configured judge pins differ: {unit}"))?;
     #[derive(Deserialize)]
     struct CheckedJudges {
         request: Request,
@@ -1327,72 +1370,75 @@ fn validate_unit_report(
             "mode":"unit", "supplied_view":supplied_view, "effective_inputs":inputs
         })
     };
-    let unit_impact = if let Some(native) = &native_registry {
-        let view = native
-            .impact_views
-            .as_ref()
-            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
-        Some(local_registry.native_filemap_impact(
-            declaration_root,
-            current,
-            &top_request.request_id,
-            view,
-        )?)
-    } else {
-        let expected = registrations.evidence(
-            declaration_root,
-            &top_request,
-            unit_evidence(current_effective),
-        )?;
-        if effective == expected {
-            None
-        } else {
-            let limit = req.observations["execution_units"]["collection_limits"]["report_bytes"]
-                .as_u64()
-                .ok_or("collection report limit")?;
-            let restored = evidence_query::composed_unit_inputs(
-                &req.observations,
-                &top_request.observations,
-                &report["artifacts"],
-                unit,
-                &effective,
-                expected,
-                |path| report_bytes(originals, path, collection_artifacts, limit),
+    let unit_impact = unit_projection(
+        native_registry.as_ref(),
+        |native| {
+            let view = native
+                .impact_views
+                .as_ref()
+                .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
+            local_registry.native_filemap_impact(
+                declaration_root,
+                current,
+                &top_request.request_id,
+                view,
+            )
+        },
+        || {
+            let expected = registrations.evidence(
+                declaration_root,
+                &top_request,
+                unit_evidence(current_effective),
             )?;
-            // Registration checks the unit's claimed identity against every reconstructed
-            // endpoint field before it calculates the unit projection.
-            let mut original = unit_evidence(&restored);
-            if req.impact.get("inventory_sha256").is_some() {
-                original["include_impact"] = json!(true);
-            }
-            let verified =
-                registrations.evidence_reply(declaration_root, &top_request, original)?;
-            if verified["effective_inputs"] != effective {
-                return Err(
-                    "E_COLLECTION_INPUT: original effective inputs differ from current obligations"
-                        .into(),
+            evidence_query::transform_receipt(effective != expected, || {
+                let limit =
+                    req.observations["execution_units"]["collection_limits"]["report_bytes"]
+                        .as_u64()
+                        .ok_or("collection report limit")?;
+                let restored = evidence_query::composed_unit_inputs(
+                    &req.observations,
+                    &top_request.observations,
+                    &report["artifacts"],
+                    unit,
+                    &effective,
+                    expected,
+                    |path| report_bytes(originals, path, collection_artifacts, limit),
+                )?;
+                // Registration checks the unit's claimed identity against every reconstructed
+                // endpoint field before it calculates the unit projection.
+                let mut original = unit_evidence(&restored);
+                branch(
+                    req.impact.get("inventory_sha256").is_some(),
+                    || original["include_impact"] = json!(true),
+                    || (),
                 );
-            }
-            Some(evidence_query::composed_unit_impact(
-                &req.impact,
-                current_effective,
-                &restored,
-                || {
-                    let views = verified
-                        .get("impact_views")
-                        .filter(|v| v.is_object())
-                        .ok_or("E_COLLECTION_INPUT: original Filemap view missing")?;
-                    let source = json!({"request_id":top_request.request_id,"commits":[top_request.base.commit,top_request.candidate.commit],"impact_views":views});
-                    local_registry.native_filemap_impact(
-                        declaration_root,
-                        current,
-                        &top_request.request_id,
-                        &source,
-                    )
-                },
-            )?)
-        }
-    };
+                let verified =
+                    registrations.evidence_reply(declaration_root, &top_request, original)?;
+                require_all(
+                    &[verified["effective_inputs"] == effective],
+                    "E_COLLECTION_INPUT: original effective inputs differ from current obligations",
+                )?;
+                evidence_query::composed_unit_impact(
+                    &req.impact,
+                    current_effective,
+                    &restored,
+                    || {
+                        let views = verified
+                            .get("impact_views")
+                            .filter(|v| v.is_object())
+                            .ok_or("E_COLLECTION_INPUT: original Filemap view missing")?;
+                        let source = json!({"request_id":top_request.request_id,"commits":[top_request.base.commit,top_request.candidate.commit],"impact_views":views});
+                        local_registry.native_filemap_impact(
+                            declaration_root,
+                            current,
+                            &top_request.request_id,
+                            &source,
+                        )
+                    },
+                )
+            })
+        },
+    )?;
     let unit_impact = unit_impact.as_ref().unwrap_or(&req.impact);
     let artifact_dirs: Vec<String> =
         reader.call(json!({"operation":"artifact-directories","config":registrations.config()}))?;
@@ -1402,64 +1448,87 @@ fn validate_unit_report(
         &checked.request.observations["execution_units"],
         &req.observations["execution_units"],
     )?;
-    if top_request.registries.base != top_request.base.root.join(".chrono-harness")
-        || top_request.registries.candidate != top_request.candidate.root.join(".chrono-harness")
-        || top_request.checkout.head != top_request.candidate.commit
-        || !top_request.checkout.tracked.is_empty()
-        || top_request.checkout.untracked.iter().any(|path| {
-            !artifact_dirs
-                .iter()
-                .any(|dir| pair_checks::artifact_matches(path.as_bytes(), dir.as_bytes()))
+    let unregistered = first_match(&top_request.checkout.untracked, |path| {
+        first_match(&artifact_dirs, |dir| {
+            pair_checks::artifact_matches(path.as_bytes(), dir.as_bytes())
         })
-        || top_request.checkout.index_flags.iter().any(|flag| {
-            flag.tag.is_empty()
-                || flag.tag.as_bytes()[0].is_ascii_lowercase()
-                || flag.tag.eq_ignore_ascii_case("S")
-        })
-        || top_request.observations["run"]
-            .as_str()
-            .is_none_or(|s| s.is_empty())
-    {
-        return Err("E_COLLECTION_INPUT: original root/run/declaration binding".into());
-    }
-    if top_request.base.commit != req.base.commit
-        || top_request.base.tree != req.base.tree
-        || top_request.candidate.commit != req.candidate.commit
-        || top_request.candidate.tree != req.candidate.tree
-        || top_request.config_path != req.config_path
-        || &top_request.registries.digest != expected_registry
-        || top_request.context.sha256 != req.context.sha256
-        || top_request.delta != req.delta
-        || (native.is_none()
-            && top_request.observations["registry_bindings"]
-                != req.observations["registry_bindings"])
-    {
-        return Err("E_COLLECTION_INPUT: original fixed request binding differs".into());
-    }
-    let mut findings = vec![];
-    for record in records {
-        let id = record["id"].as_str().ok_or("original judge id")?;
-        let response = parsed.get(id).ok_or("original judge")?;
-        // Every reconstructed request uses the retained template's DELTA.
-        validate_retained_response(&top_request, response)?;
-        findings.extend(
-            response
-                .findings
-                .iter()
-                .map(|f| serde_json::to_value(f).unwrap()),
-        );
-        for evidence in &response.evidence {
-            let identity: Value = originals.call(json!({"operation":"artifact-identity","path":evidence.path,"artifacts":artifacts,"transport":transport}))?;
-            if identity["sha256"] != evidence.sha256 {
-                return Err("E_COLLECTION_INPUT: original judge artifact differs".into());
-            }
-        }
-    }
-    if report["status"] != serde_json::to_value(&checked.status).unwrap()
-        || report["findings"] != json!(findings)
-    {
-        return Err("E_COLLECTION_INPUT: report summary differs from actual judges".into());
-    }
+        .is_none()
+    });
+    let hidden = first_match(&top_request.checkout.index_flags, |flag| {
+        flag.tag.is_empty() || verified_state::hidden_index(flag.tag.as_bytes())
+    });
+    require_all(
+        &[
+            top_request.registries.base == top_request.base.root.join(".chrono-harness"),
+            top_request.registries.candidate == top_request.candidate.root.join(".chrono-harness"),
+            verified_state::unchanged_checkout(
+                &top_request.checkout.head,
+                &top_request.candidate.commit,
+                top_request.checkout.tracked.len(),
+                unregistered,
+                hidden,
+            )
+            .is_ok(),
+            top_request.observations["run"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+        ],
+        "E_COLLECTION_INPUT: original root/run/declaration binding",
+    )?;
+    require_all(
+        &[
+            top_request.base.commit == req.base.commit,
+            top_request.base.tree == req.base.tree,
+            top_request.candidate.commit == req.candidate.commit,
+            top_request.candidate.tree == req.candidate.tree,
+            top_request.config_path == req.config_path,
+            &top_request.registries.digest == expected_registry,
+            top_request.context.sha256 == req.context.sha256,
+            top_request.delta == req.delta,
+            native.is_some()
+                || top_request.observations["registry_bindings"]
+                    == req.observations["registry_bindings"],
+        ],
+        "E_COLLECTION_INPUT: original fixed request binding differs",
+    )?;
+    let (_, findings) = try_steps(
+        (&mut *originals, Vec::new()),
+        records.len(),
+        |(originals, mut findings), index| -> Result<_, String> {
+            let record = &records[index];
+            let id = record["id"].as_str().ok_or("original judge id")?;
+            let response = parsed.get(id).ok_or("original judge")?;
+            // Every reconstructed request uses the retained template's DELTA.
+            validate_retained_response(&top_request, response)?;
+            findings.extend(
+                response
+                    .findings
+                    .iter()
+                    .map(|f| serde_json::to_value(f).unwrap()),
+            );
+            try_steps(
+                &mut *originals,
+                response.evidence.len(),
+                |originals, i| -> Result<_, String> {
+                    let evidence = &response.evidence[i];
+                    let identity: Value = originals.call(json!({"operation":"artifact-identity","path":evidence.path,"artifacts":artifacts,"transport":transport}))?;
+                    require_all(
+                        &[identity["sha256"] == evidence.sha256],
+                        "E_COLLECTION_INPUT: original judge artifact differs",
+                    )?;
+                    Ok(originals)
+                },
+            )?;
+            Ok((originals, findings))
+        },
+    )?;
+    require_all(
+        &[
+            report["status"] == serde_json::to_value(&checked.status).unwrap(),
+            report["findings"] == json!(findings),
+        ],
+        "E_COLLECTION_INPUT: report summary differs from actual judges",
+    )?;
     let route = parsed
         .get("routes")
         .ok_or("E_COLLECTION_INPUT: routes judge missing")?;
@@ -1480,10 +1549,13 @@ fn validate_unit_report(
     let filemap = parsed
         .get("filemap")
         .ok_or("E_COLLECTION_INPUT: filemap judge missing")?;
-    if filemap.outputs.get("impact") != Some(unit_impact) || &checked.request.impact != unit_impact
-    {
-        return Err("E_COLLECTION_INPUT: original global provenance differs".into());
-    }
+    require_all(
+        &[
+            filemap.outputs.get("impact") == Some(unit_impact),
+            &checked.request.impact == unit_impact,
+        ],
+        "E_COLLECTION_INPUT: original global provenance differs",
+    )?;
     let workflow = parsed
         .get("workflow")
         .ok_or("E_COLLECTION_INPUT: workflow judge missing")?;
@@ -1491,13 +1563,16 @@ fn validate_unit_report(
         .outputs
         .get("workflow")
         .ok_or("E_COLLECTION_INPUT: contribution verdict missing")?;
-    if verdict["mode"] != "contribution"
-        || verdict["unit"] != unit
-        || !verdict["integration"].is_null()
-        || verdict["completion"] != "pending collection"
-    {
-        return Err("E_COLLECTION_INPUT: original contribution verdict differs".into());
-    }
+    require_all(
+        &[contribution(
+            verdict["mode"].as_str(),
+            verdict["unit"].as_str(),
+            unit,
+            verdict["integration"].is_null(),
+            verdict["completion"].as_str(),
+        )],
+        "E_COLLECTION_INPUT: original contribution verdict differs",
+    )?;
     let projects = parsed
         .get("projects")
         .ok_or("E_COLLECTION_INPUT: projects judge missing")?;
@@ -1519,65 +1594,70 @@ fn validate_unit_report(
         .collect();
     let declared=routes.query("unit-declarations-v1", &json!({"request":checked.request,"effective_inputs":effective,
         "filemap":&registrations.filemap,"projects":registrations.projects(),"test_operations":operations,"global":selected,"unit":owned}))?;
-    if declared["request_id"] != checked.request.request_id
-        || route_plan.binding != declared["binding"]
-        || route.outputs.get("effective_inputs") != Some(&effective)
-        || route.outputs.get("global_selected") != Some(&json!(selected))
-        || report["effective_inputs"] != effective
-        || &report["tests"] != original_tests
-    {
-        return Err("E_COLLECTION_INPUT: original plan/input/global binding".into());
-    }
+    require_all(
+        &[
+            declared["request_id"] == checked.request.request_id,
+            route_plan.binding == declared["binding"],
+            route.outputs.get("effective_inputs") == Some(&effective),
+            route.outputs.get("global_selected") == Some(&json!(selected)),
+            report["effective_inputs"] == effective,
+            &report["tests"] == original_tests,
+        ],
+        "E_COLLECTION_INPUT: original plan/input/global binding",
+    )?;
     validate_declared_tools(originals, &route_plan, registrations, &effective, &routes)?;
-    if route.outputs.get("global_graph") != declared.get("global_graph")
-        || declared.get("global_graph").is_none()
-    {
-        return Err("E_COLLECTION_INPUT: original global graph differs".into());
-    }
-    if route_plan.scheduling
-        != registrations
-            .scheduling
-            .as_ref()
-            .map_err(Clone::clone)?
-            .clone()
-        || json!(route_plan.selected) != declared["selected"]
-        || json!(route_plan.operations) != declared["operations"]
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: unit plan differs from declarations: {unit}"
-        ));
-    }
-    if route_plan.root != checked.request.candidate.root
-        || route_plan.environment
-            != serde_json::from_value(
-                checked.request.observations["environment"]["effective"].clone(),
-            )
-            .map_err(|e| e.to_string())?
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: unit plan binding differs: {unit}"
-        ));
-    }
+    require_all(
+        &[
+            route.outputs.get("global_graph") == declared.get("global_graph"),
+            declared.get("global_graph").is_some(),
+        ],
+        "E_COLLECTION_INPUT: original global graph differs",
+    )?;
+    require_all(
+        &[
+            route_plan.scheduling == *registrations.scheduling.as_ref().map_err(Clone::clone)?,
+            json!(route_plan.selected) == declared["selected"],
+            json!(route_plan.operations) == declared["operations"],
+        ],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(|e| format!("{e}: unit plan differs from declarations: {unit}"))?;
+    let plan_error = |e| format!("{e}: unit plan binding differs: {unit}");
+    require_all(
+        &[route_plan.root == checked.request.candidate.root],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(plan_error)?;
+    let environment: BTreeMap<String, String> =
+        serde_json::from_value(checked.request.observations["environment"]["effective"].clone())
+            .map_err(|e| e.to_string())?;
+    require_all(
+        &[route_plan.environment == environment],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(plan_error)?;
     let results = evidence_query::restore_results_with(original_tests.clone(), |record| {
         reader.call(json!({"operation":"expand-record","record":record}))
     })
     .map_err(|e| format!("E_COLLECTION_INPUT: unit results: {e}"))?;
-    if !unit_plan_receipt(
-        &results.plan,
-        &route_plan.identity,
-        results.scope.as_deref(),
-        unit,
-        results.completion.is_some(),
-        results.blocked.len(),
-        results.executed.len(),
-        route_plan.operations.len(),
-    ) || results.selected != owned.iter().cloned().collect::<Vec<_>>()
-        || !verified_state::unit_test_results_complete(&owned, &results.tests)
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: unit contribution is incomplete: {unit}"
-        ));
-    }
+    require_all(
+        &[
+            unit_plan_receipt(
+                &results.plan,
+                &route_plan.identity,
+                results.scope.as_deref(),
+                unit,
+                results.completion.is_some(),
+                results.blocked.len(),
+                results.executed.len(),
+                route_plan.operations.len(),
+            ),
+            results.selected == owned.iter().cloned().collect::<Vec<_>>(),
+            verified_state::unit_test_results_complete(&owned, &results.tests),
+        ],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(|e| format!("{e}: unit contribution is incomplete: {unit}"))?;
     let requests = registrations.retirements.as_ref().map_err(Clone::clone)?;
     let expected_removed: BTreeMap<String, Option<String>> = req.impact["retired_tests"]
         .as_array()
@@ -1591,9 +1671,10 @@ fn validate_unit_report(
             ))
         })
         .collect::<Result<_, String>>()?;
-    if results.removed != expected_removed {
-        return Err("E_COLLECTION_INPUT: original removal obligations differ".into());
-    }
+    require_all(
+        &[results.removed == expected_removed],
+        "E_COLLECTION_INPUT: original removal obligations differ",
+    )?;
     let receipts: BTreeMap<_, _> = results
         .executed
         .iter()
@@ -1603,38 +1684,47 @@ fn validate_unit_report(
         "check-plan-receipts-v1",
         &json!({"plan":route_plan,"receipts":receipts}),
     )?;
-    if checked["plan"] != route_plan.identity {
-        return Err("E_COLLECTION_INPUT: routes receipt plan differs".into());
-    }
-    for operation in &route_plan.operations {
-        let receipt = verified_state::operation_receipt(
-            &results.executed,
-            &operation.method.operation,
-            checked["operations"]
-                .get(&operation.method.operation)
-                .map(Value::is_null),
-        );
-        if receipt.is_none_or(|r| {
-            reader
-                .call::<()>(json!({"operation":"check-process","process":r.process}))
-                .is_err()
-        }) {
-            return Err(format!(
-                "E_COLLECTION_INPUT: receipt differs: {unit}/{}",
-                operation.method.operation
-            ));
-        }
-    }
+    require_all(
+        &[checked["plan"] == route_plan.identity],
+        "E_COLLECTION_INPUT: routes receipt plan differs",
+    )?;
+    try_steps(
+        reader,
+        route_plan.operations.len(),
+        |reader, i| -> Result<_, String> {
+            let operation = &route_plan.operations[i];
+            let receipt = verified_state::operation_receipt(
+                &results.executed,
+                &operation.method.operation,
+                checked["operations"]
+                    .get(&operation.method.operation)
+                    .map(Value::is_null),
+            );
+            checked_process(receipt, |r| {
+                reader
+                    .call::<()>(json!({"operation":"check-process","process":r.process}))
+                    .is_ok()
+            })
+            .map_err(|()| {
+                format!(
+                    "E_COLLECTION_INPUT: receipt differs: {unit}/{}",
+                    operation.method.operation
+                )
+            })?;
+            Ok(reader)
+        },
+    )?;
     let helper_evidence = assertion_helpers(registrations.projects(), &route_plan, &results)?;
-    if projects.outputs.get("assertion_helpers")
-        != (!helper_evidence.is_empty())
-            .then(|| json!(helper_evidence))
-            .as_ref()
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: {unit} assertion helper evidence differs from the original receipts"
-        ));
-    }
+    require_all(
+        &[projects.outputs.get("assertion_helpers")
+            == (!helper_evidence.is_empty())
+                .then(|| json!(helper_evidence))
+                .as_ref()],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(|e| {
+        format!("{e}: {unit} assertion helper evidence differs from the original receipts")
+    })?;
     let evidence = &report["unit_evidence"];
     let all_tests: BTreeSet<_> = units
         .values()
@@ -1644,26 +1734,27 @@ fn validate_unit_report(
     let not_required: BTreeSet<_> = all_tests.difference(selected).cloned().collect();
     let list =
         |set: &BTreeSet<String>| Value::Array(set.iter().cloned().map(Value::String).collect());
-    if evidence["global_selected"] != list(selected)
-        || evidence["own"] != list(&owned)
-        || evidence["assigned_elsewhere"] != list(&assigned_elsewhere)
-        || evidence["required_units"] != serde_json::to_value(required).unwrap()
-        || evidence["not_required"] != list(&not_required)
-        || evidence["acceptance"] != "contribution-only"
-    {
-        return Err(format!(
-            "E_COLLECTION_INPUT: unit obligation partition differs: {unit}"
-        ));
-    }
-    if global_plan
-        .selected
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        != *selected
-    {
-        return Err("E_COLLECTION_INPUT: current global selection differs".into());
-    }
+    require_all(
+        &[
+            evidence["global_selected"] == list(selected),
+            evidence["own"] == list(&owned),
+            evidence["assigned_elsewhere"] == list(&assigned_elsewhere),
+            evidence["required_units"] == serde_json::to_value(required).unwrap(),
+            evidence["not_required"] == list(&not_required),
+            evidence["acceptance"] == "contribution-only",
+        ],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(|e| format!("{e}: unit obligation partition differs: {unit}"))?;
+    require_all(
+        &[global_plan
+            .selected
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            == *selected],
+        "E_COLLECTION_INPUT: current global selection differs",
+    )?;
     Ok(results)
 }
 

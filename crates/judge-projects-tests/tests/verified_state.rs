@@ -123,6 +123,13 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
 
 #[cfg(verus_keep_ghost)]
 fn findings_are_consistent_with_status() {
+    use state::project_dispatch::{unit_projection,contribution,checked_process};
+    let miss = checked_process(None::<u8>,|r:u8| -> (ok:bool) requires false, { true });
+    let fail = checked_process(Some(1u8),|r:u8| -> (ok:bool) ensures !ok, { false });
+    let wrong = contribution(Some("contribution"),Some("b"),"a",true,Some("pending collection"));
+    let foreign = unit_projection(Some(2u8),|i:u8| -> (r:Result<u8,String>) ensures r.is_err(), { Err("bad".to_string()) },
+        || -> (r:Result<Option<u8>,String>) requires false, { Ok(None) });
+    assert(miss.is_err() && fail.is_err() && !wrong && foreign.is_err());
     use state::project_dispatch::{retained_finding,retained_status};
     use state::path_components::Status;
     let false_pass = retained_status(&Status::Pass,true,false);
