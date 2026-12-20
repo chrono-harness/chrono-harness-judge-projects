@@ -122,6 +122,18 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn findings_are_consistent_with_status() {
+    use state::project_dispatch::{retained_finding,retained_status};
+    use state::path_components::Status;
+    let false_pass = retained_status(&Status::Pass,true,false);
+    let false_failure = retained_status(&Status::Fail,false,true);
+    let warned = retained_status(&Status::Warn,false,true);
+    let unbound = retained_finding("x","m","warning",1,true);
+    let valid = retained_finding("x","m","warning",1,false);
+    assert(!false_pass && !false_failure && warned && !unbound && valid);
+}
+
+#[cfg(verus_keep_ghost)]
 fn usage_language_examples() {
     proof { reveal_strlit(""); }
     let locale = state::entrypoint::usage_locale(Some(""), Some("zh"), Some("en"));

@@ -13,7 +13,29 @@ use pair_checks::{branch, first_match, process_observation, require_all, try_ste
 #[cfg(not(verus_keep_ghost))]
 use verified_state::process_record;
 
+#[cfg(verus_keep_ghost)]
+use super::path_components::Status;
+
 verus! {
+pub fn retained_status(status:&Status, errors:bool, warnings:bool) -> (valid:bool)
+    ensures valid == match *status {
+        Status::Pass => !errors && !warnings, Status::Warn => !errors && warnings,
+        Status::Fail | Status::Error => errors,
+    },
+{
+    match status {
+        Status::Pass => !errors && !warnings, Status::Warn => !errors && warnings,
+        Status::Fail | Status::Error => errors,
+    }
+}
+
+pub fn retained_finding(code:&str, message:&str, level:&str, refs:usize, unknown:bool) -> (valid:bool)
+    ensures valid == (code@ != ""@ && message@ != ""@ && refs > 0 && !unknown
+        && (level@ == "info"@ || level@ == "warning"@ || level@ == "error"@)),
+{
+    code != "" && message != "" && refs > 0 && !unknown &&
+        (level == "info" || level == "warning" || level == "error")
+}
 pub fn runner_paths(resolved_entry:bool, executable_entry:bool, invocation_executable:bool,
     invocation_entry:bool, resolved_executable:bool) -> (valid:bool)
     ensures valid == ((resolved_entry && (executable_entry || invocation_executable))
@@ -754,13 +776,25 @@ pub fn check_pairs_with(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6bfefc1f92b47d01e0bffe647e26b83dc12bcbf50779fe5790a3a2b1f4811463 Project declaration bindings into the per-owner map with try_steps and pass the Filemap to pair_checks.
 fn pairs(root: &Path, r: &Registry, affected: &BTreeSet<String>) -> Result<(), String> {
-    let mut tests_for_owner: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (test, rows) in &r.bindings {
-        for row in rows {
-            tests_for_owner.entry(&row.owner).or_default().push(test);
-        }
-    }
+    let bindings: Vec<_> = r
+        .bindings
+        .iter()
+        .flat_map(|(test, rows)| {
+            rows.iter()
+                .map(move |row| (row.owner.as_str(), test.as_str()))
+        })
+        .collect();
+    let tests_for_owner = try_steps(
+        BTreeMap::<&str, Vec<&str>>::new(),
+        bindings.len(),
+        |mut map, i| {
+            let (owner, test) = bindings[i];
+            map.entry(owner).or_default().push(test);
+            Ok::<_, String>(map)
+        },
+    )?;
     pair_checks::check(
         root,
         r.projects(),
@@ -2224,37 +2258,42 @@ fn verify_completion(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 19368ddca6af97fc3537e1d2018ebac96acce38dc68366988ab4dc71b50876ae Supply decoded levels, path references and evidence digests to retained_finding and retained_status in try_steps order.
 fn validate_retained_response(req: &Request, response: &Response) -> Result<(), String> {
-    for finding in &response.findings {
-        if finding.code.is_empty()
-            || finding.message.is_empty()
-            || !matches!(finding.level.as_str(), "info" | "warning" | "error")
-            || finding.delta_refs.is_empty()
-            || finding
-                .delta_refs
-                .iter()
-                .any(|p| !p.starts_with('/') && !req.delta.iter().any(|d| d.path == *p))
-        {
-            return Err("E_COLLECTION_INPUT: invalid retained finding".into());
-        }
-    }
-    let errors = response.findings.iter().any(|f| f.level == "error");
-    let warnings = response.findings.iter().any(|f| f.level == "warning");
-    if (matches!(response.status, Status::Fail | Status::Error) != errors)
-        || (response.status == Status::Pass && warnings)
-        || (response.status == Status::Warn && !warnings)
-    {
-        return Err("E_COLLECTION_INPUT: retained response status/findings mismatch".into());
-    }
-    for evidence in &response.evidence {
-        if !evidence.path.starts_with(".chrono-harness/state/")
-            || !wire::is_digest(&evidence.sha256)
-            || evidence.kind.is_empty()
-        {
-            return Err("E_COLLECTION_INPUT: invalid retained evidence identity".into());
-        }
-    }
-    Ok(())
+    try_steps((), response.findings.len(), |(), i| {
+        let finding = &response.findings[i];
+        let unknown = first_match(&finding.delta_refs, |p| {
+            !p.starts_with('/') && first_match(&req.delta, |d| d.path == *p).is_none()
+        });
+        require_all(
+            &[retained_finding(
+                &finding.code,
+                &finding.message,
+                &finding.level,
+                finding.delta_refs.len(),
+                unknown.is_some(),
+            )],
+            "E_COLLECTION_INPUT: invalid retained finding",
+        )
+    })?;
+    let errors = first_match(&response.findings, |f| f.level == "error").is_some();
+    let warnings = first_match(&response.findings, |f| f.level == "warning").is_some();
+    require_all(
+        &[retained_status(&response.status, errors, warnings)],
+        "E_COLLECTION_INPUT: retained response status/findings mismatch",
+    )?;
+    try_steps((), response.evidence.len(), |(), i| {
+        let evidence = &response.evidence[i];
+        require_all(
+            &[
+                evidence.path.starts_with(".chrono-harness/state/"),
+                wire::is_digest(&evidence.sha256),
+                !evidence.kind.is_empty(),
+            ],
+            "E_COLLECTION_INPUT: invalid retained evidence identity",
+        )
+        .map_err(String::from)
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -2300,6 +2339,7 @@ pub fn evaluate_original(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 22efe30f18a9171782241e4cad4eb5cc58f3e7d8ea462805a074b5d4bb965add Open the Git reader, project outputs from with_judge_reader and supply its result to record_judge_result.
 pub fn judge(req: &Request) -> Response {
     let mut response = req.response(Status::Pass);
     let (facts, result) = verified_state::with_judge_reader(
@@ -2316,107 +2356,144 @@ pub fn judge(req: &Request) -> Response {
         },
         git_reader::Reader::close,
     );
-    if let Some(facts) = facts {
-        response.outputs.insert("git_facts".into(), facts);
-    }
+    response
+        .outputs
+        .extend(facts.map(|value| ("git_facts".to_string(), value)));
     wire::record_judge_result(result, &mut response.status, &mut response.findings);
     response
 }
 /// Check only helper operations explicitly assigned assertion responsibility for a selected test.
 /// The checked execution plan and the retained direct process identify what actually ran.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8de1d12f18a73612def71d459185dbc512e2625965c0cbd95d747eaab7848251 Decode assertion tables and emit matched helper evidence using try_steps, assertion_production, selected_assertion_plan, assertion_receipt and assertion_receipt_matches.
 pub(crate) fn assertion_helpers(
     projects: &Value,
     plan: &crate::routes::Execution,
     results: &crate::Results,
 ) -> Result<Vec<Value>, String> {
-    let mut evidence = Vec::new();
-    for (collection, prefix) in [("projects", "project"), ("scripts", "script")] {
-        let members = projects[collection]
-            .as_array()
-            .ok_or("projects collection missing")?;
-        let columns = pair_checks::Columns {
-            rows: members,
-            names: &["id", "language"],
-        };
-        for dedicated in members {
-            let Some(helpers) = dedicated["assertion_helpers"].as_object() else {
-                continue;
+    let groups = [("projects", "project"), ("scripts", "script")];
+    try_steps(
+        Vec::new(),
+        groups.len(),
+        |evidence, index| -> Result<_, String> {
+            let (collection, prefix) = groups[index];
+            let members = projects[collection]
+                .as_array()
+                .ok_or("projects collection missing")?;
+            let columns = pair_checks::Columns {
+                rows: members,
+                names: &["id", "language"],
             };
-            let (production, implementation) =
-                pair_checks::assertion_production(&columns, dedicated["tests_for"].as_str())
-                    .map_err(|error| match error {
-                        pair_checks::AssertionProductionError::MissingProduction => {
-                            "E_TEST_PAIR: assertion helper has no production unit"
-                        }
-                        pair_checks::AssertionProductionError::MissingLanguage => {
-                            "production language missing"
-                        }
-                    })?;
-            let production = &members[production];
-            for (test, operations) in helpers {
-                let Some(selected) = selected_assertion_plan(&plan.selected, test) else {
-                    continue;
-                };
-                for operation in operations
-                    .as_array()
-                    .ok_or("assertion helper list required")?
-                {
-                    let name = operation
-                        .as_str()
-                        .ok_or("assertion helper operation required")?;
-                    if first_named_operation(&selected.operations, name, String::as_str).is_none() {
-                        return Err(format!(
-                            "E_TEST_BINDING: {test} assertion helper {name} is absent from its registered execution plan"
-                        ));
-                    }
-                    let actual = first_named_operation(&results.executed, name, |entry| {
-                        entry.operation.as_str()
-                    })
-                    .and_then(|i| results.executed[i].receipt.as_ref());
-                    let status = results.tests.get(test).map(String::as_str);
-                    let Some(receipt) = assertion_receipt(actual, status).map_err(|()| {
-                        format!("E_EXECUTION: {test} assertion helper {name} has no receipt")
-                    })?
-                    else {
-                        continue;
-                    };
-                    let method_index = first_named_operation(&plan.operations, name, |op| {
+            try_steps(
+                evidence,
+                members.len(),
+                |mut evidence, n| -> Result<_, String> {
+                    let dedicated = &members[n];
+                    process_observation(
+                        dedicated["assertion_helpers"].as_object(),
+                        |helpers| -> Result<(), String> {
+                            let (production, implementation) = pair_checks::assertion_production(
+                                &columns,
+                                dedicated["tests_for"].as_str(),
+                            )
+                            .map_err(|error| match error {
+                                pair_checks::AssertionProductionError::MissingProduction => {
+                                    "E_TEST_PAIR: assertion helper has no production unit"
+                                }
+                                pair_checks::AssertionProductionError::MissingLanguage => {
+                                    "production language missing"
+                                }
+                            })?;
+                            let production = &members[production];
+                            let entries: Vec<_> = helpers.iter().collect();
+                            try_steps(
+                                &mut evidence,
+                                entries.len(),
+                                |evidence, k| -> Result<_, String> {
+                                    let (test, operations) = entries[k];
+                                    process_observation(
+                                        selected_assertion_plan(&plan.selected, test),
+                                        |selected| -> Result<(), String> {
+                                            let operations = operations
+                                                .as_array()
+                                                .ok_or("assertion helper list required")?;
+                                            try_steps(
+                                                &mut *evidence,
+                                                operations.len(),
+                                                |evidence, i| -> Result<_, String> {
+                                                    let operation = &operations[i];
+                                                    let name = operation.as_str().ok_or(
+                                                        "assertion helper operation required",
+                                                    )?;
+                                                    require_all(&[first_named_operation(&selected.operations,name,String::as_str).is_some()],"E_TEST_BINDING")
+                        .map_err(|e|format!("{e}: {test} assertion helper {name} is absent from its registered execution plan"))?;
+                                                    let actual = first_named_operation(
+                                                        &results.executed,
+                                                        name,
+                                                        |entry| entry.operation.as_str(),
+                                                    )
+                                                    .and_then(|i| {
+                                                        results.executed[i].receipt.as_ref()
+                                                    });
+                                                    let status =
+                                                        results.tests.get(test).map(String::as_str);
+                                                    let observed = assertion_receipt(actual,status).map_err(|()|
+                        format!("E_EXECUTION: {test} assertion helper {name} has no receipt"))?;
+                                                    process_observation(
+                                                        observed,
+                                                        |receipt| -> Result<(), String> {
+                                                            let method_index = first_named_operation(&plan.operations, name, |op| {
                         op.method.operation.as_str()
                     })
                     .ok_or("E_EXECUTION: assertion helper method missing")?;
-                    let method = &plan.operations[method_index].method;
-                    if !assertion_receipt_matches(
+                                                            let method = &plan.operations
+                                                                [method_index]
+                                                                .method;
+                                                            require_all(&[assertion_receipt_matches(
                         &receipt.operation,
                         name,
                         &receipt.plan,
                         &plan.identity,
                         &receipt.method,
                         || crate::wire::digest(method),
-                    )? {
-                        return Err(format!(
-                            "E_EXECUTION: {test} assertion helper {name} receipt differs from its method"
-                        ));
-                    }
-                    let producer =
-                        pair_checks::owner_key(prefix, production["id"].as_str().unwrap());
-                    let language = pair_checks::assertion_language(
-                        projects,
-                        &producer,
-                        implementation,
-                        test,
-                        &method.owner,
-                        name,
-                        &receipt.process.argv,
-                        &receipt.digest,
-                    )?;
-                    evidence.push(serde_json::json!({"test":test, "production":producer, "operation":name,
+                    )?],"E_EXECUTION").map_err(|e|format!("{e}: {test} assertion helper {name} receipt differs from its method"))?;
+                                                            let producer = pair_checks::owner_key(
+                                                                prefix,
+                                                                production["id"].as_str().unwrap(),
+                                                            );
+                                                            let language =
+                                                                pair_checks::assertion_language(
+                                                                    projects,
+                                                                    &producer,
+                                                                    implementation,
+                                                                    test,
+                                                                    &method.owner,
+                                                                    name,
+                                                                    &receipt.process.argv,
+                                                                    &receipt.digest,
+                                                                )?;
+                                                            evidence.push(serde_json::json!({"test":test, "production":producer, "operation":name,
                         "owner":method.owner, "language":language, "method":receipt.method, "receipt":receipt.digest}));
-                }
-            }
-        }
-    }
-    Ok(evidence)
+                                                            Ok(())
+                                                        },
+                                                    )?;
+                                                    Ok(evidence)
+                                                },
+                                            )?;
+                                            Ok(())
+                                        },
+                                    )?;
+                                    Ok(evidence)
+                                },
+                            )?;
+                            Ok(())
+                        },
+                    )?;
+                    Ok(evidence)
+                },
+            )
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
