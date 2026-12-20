@@ -14,6 +14,79 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A preparation and a gather must identify the same two commits and manifest.
+pub(crate) struct GatherBinding {
+    pub input_schema: bool,
+    pub scope: bool,
+    pub base: bool,
+    pub candidate: bool,
+    pub gather_schema: bool,
+    pub no_error: bool,
+    pub stored: bool,
+    pub gathered: bool,
+    pub gather_base: bool,
+    pub gather_candidate: bool,
+    pub path: bool,
+    pub digest: bool,
+    pub original: bool,
+    pub original_digest: bool,
+    pub registered: bool,
+}
+
+pub(crate) fn gather_binding(b: GatherBinding) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (b.input_schema && b.scope && b.base && b.candidate && b.gather_schema
+        && b.no_error && b.stored && b.gathered && b.gather_base && b.gather_candidate && b.path
+        && b.digest && b.original && b.original_digest && b.registered),
+        out matches Err(e) ==> e@ ==
+            "E_COLLECTION_INPUT: native collection was produced for a different manifest or range"@,
+{
+    if !b.input_schema || !b.scope || !b.base || !b.candidate || !b.gather_schema
+        || !b.no_error || !b.stored || !b.gathered || !b.gather_base || !b.gather_candidate
+        || !b.path || !b.digest || !b.original || !b.original_digest || !b.registered {
+        return Err("E_COLLECTION_INPUT: native collection was produced for a different manifest or range");
+    }
+    Ok(())
+}
+
+/// An absent optional projection is distinct from an invalid one.
+pub(crate) fn projection<T, U, F>(input: Option<T>, load: F)
+    -> (out: Result<Option<U>, String>)
+    where F: FnOnce(T) -> Result<Option<U>, String>,
+    requires forall|v: T| input == Some(v) ==> #[trigger] load.requires((v,)),
+    ensures match input { None => out == Ok::<Option<U>, String>(None), Some(v) => load.ensures((v,), out) },
+{
+    match input { None => Ok(None), Some(v) => load(v) }
+}
+
+pub(crate) fn original_path<'a>(inventory: bool, path: Option<&'a str>, registered: bool)
+    -> (out: Result<&'a str, &'static str>)
+    ensures out.is_ok() == (inventory && path.is_some() && registered),
+        out matches Ok(p) ==> path == Some(p),
+        out matches Err(e) ==> e@ == if !inventory { "E_COLLECTION_INPUT: preparation originals missing"@ }
+            else if path.is_none() { "E_COLLECTION_INPUT: preparation original path missing"@ }
+            else { "E_COLLECTION_INPUT: unregistered preparation original"@ },
+{
+    if !inventory { return Err("E_COLLECTION_INPUT: preparation originals missing"); }
+    match path {
+        None => Err("E_COLLECTION_INPUT: preparation original path missing"),
+        Some(p) if registered => Ok(p),
+        Some(_) => Err("E_COLLECTION_INPUT: unregistered preparation original"),
+    }
+}
+
+pub(crate) fn decode_original<T, F>(expected: Option<&str>, observed: &str, decode: F)
+    -> (out: Result<T, String>)
+    where F: FnOnce() -> Result<T, String>,
+    requires (expected matches Some(s) && s@ == observed@) ==> decode.requires(()),
+    ensures if expected matches Some(s) && s@ == observed@ { decode.ensures((), out) }
+        else { out matches Err(e) && e@ == "E_COLLECTION_INPUT: preparation original digest differs"@ },
+{
+    match expected {
+        Some(s) if s == observed => decode(),
+        _ => Err("E_COLLECTION_INPUT: preparation original digest differs".to_string()),
+    }
+}
+
 pub(crate) fn unit_declarations(
     platform_object: bool, platform_equal: bool, route_object: bool, route_equal: bool,
 ) -> (out: Result<(), &'static str>)
@@ -294,30 +367,30 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 27a5f28944f1b11ef80315b8d5e3bde673468f8ecac561deecf7deaae3f0fade Supply JSON membership and pathname observations to original_path, then read and decode through decode_original.
 fn preparation_original(
     prep: &Value,
     descriptor: &Value,
     read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Value, String> {
-    let originals = prep["originals"]
-        .as_array()
-        .ok_or("E_COLLECTION_INPUT: preparation originals missing")?;
-    let path = descriptor["path"]
-        .as_str()
-        .ok_or("E_COLLECTION_INPUT: preparation original path missing")?;
-    if !originals.contains(descriptor) {
-        return Err("E_COLLECTION_INPUT: unregistered preparation original".into());
-    }
+    let originals = prep["originals"].as_array();
+    let path = original_path(
+        originals.is_some(),
+        descriptor["path"].as_str(),
+        originals.is_some_and(|items| items.contains(descriptor)),
+    )?;
     let bytes = read(path)?;
-    if descriptor["sha256"] != crate::wire::sha256(&bytes) {
-        return Err("E_COLLECTION_INPUT: preparation original digest differs".into());
-    }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    decode_original(
+        descriptor["sha256"].as_str(),
+        &crate::wire::sha256(&bytes),
+        || serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+    )
 }
 
 /// Read the native job assignments retained by the registered CI input producer.
 /// Older and single-platform collections use their existing projection.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c9456d78c7cedf10ed8bd8bccda12d75c36d899c7e4e0c2d27a2248548d9d8a0 Project CI files into projection and gather_binding, with preparation_original supplying both checked JSON documents.
 pub fn native_collection_sources(
     observations: &Value,
     manifest_path: &str,
@@ -325,48 +398,45 @@ pub fn native_collection_sources(
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Option<Vec<Value>>, String> {
     let prep = &observations["preparation"]["result"];
-    if prep["source"] != "ci" {
-        return Ok(None);
-    }
-    let mut original = |descriptor: &Value| preparation_original(prep, descriptor, &mut read);
-    let evidence = &prep["evidence"];
-    let ci = original(&json!({"path":evidence["report_path"],"sha256":evidence["report_sha256"]}))?;
-    let Some(descriptor) = ci.get("gather") else {
-        return Ok(None);
-    };
-    let gather = original(descriptor)?;
-    let result = &gather["result"];
-    let Some(sources) = result.get("native_input_sources") else {
-        return Ok(None);
-    };
-    if ci["schema"] != "chrono-ci-inputs/v1"
-        || ci["scope"] != prep["scope"]
-        || ci["base"] != prep["base"]
-        || ci["candidate"] != prep["candidate"]
-        || gather["schema"] != "chrono-ci-gather/v1"
-        || !gather["error"].is_null()
-        || !gather["storage_error"].is_null()
-        || result["status"] != "gathered-unjudged"
-        || result["base"] != ci["base"]
-        || result["candidate"] != ci["candidate"]
-        || result["manifest_path"] != manifest_path
-        || result["manifest_sha256"] != manifest_sha256
-        || result["manifest_original"] != ci["manifest"]
-        || ci["manifest"]["sha256"] != manifest_sha256
-        || prep["originals"]
-            .as_array()
-            .is_none_or(|originals| !originals.contains(&ci["manifest"]))
-    {
-        return Err(
-            "E_COLLECTION_INPUT: native collection was produced for a different manifest or range"
-                .into(),
-        );
-    }
-    sources
-        .as_array()
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| "E_COLLECTION_INPUT: invalid native unit sources".into())
+    projection(
+        (prep["source"] == "ci").then_some(&prep["evidence"]),
+        |evidence| {
+            let mut original =
+                |descriptor: &Value| preparation_original(prep, descriptor, &mut read);
+            let report = json!({"path":evidence["report_path"],"sha256":evidence["report_sha256"]});
+            let ci = original(&report)?;
+            projection(ci.get("gather"), |descriptor| {
+                let gather = original(descriptor)?;
+                let result = &gather["result"];
+                projection(result.get("native_input_sources"), |sources| {
+                    gather_binding(GatherBinding {
+                        input_schema: ci["schema"] == "chrono-ci-inputs/v1",
+                        scope: ci["scope"] == prep["scope"],
+                        base: ci["base"] == prep["base"],
+                        candidate: ci["candidate"] == prep["candidate"],
+                        gather_schema: gather["schema"] == "chrono-ci-gather/v1",
+                        no_error: gather["error"].is_null(),
+                        stored: gather["storage_error"].is_null(),
+                        gathered: result["status"] == "gathered-unjudged",
+                        gather_base: result["base"] == ci["base"],
+                        gather_candidate: result["candidate"] == ci["candidate"],
+                        path: result["manifest_path"] == manifest_path,
+                        digest: result["manifest_sha256"] == manifest_sha256,
+                        original: result["manifest_original"] == ci["manifest"],
+                        original_digest: ci["manifest"]["sha256"] == manifest_sha256,
+                        registered: prep["originals"]
+                            .as_array()
+                            .is_some_and(|originals| originals.contains(&ci["manifest"])),
+                    })?;
+                    sources
+                        .as_array()
+                        .cloned()
+                        .map(Some)
+                        .ok_or_else(|| "E_COLLECTION_INPUT: invalid native unit sources".into())
+                })
+            })
+        },
+    )
 }
 
 /// Bind a unit's platform and job to its original report, transported input pair

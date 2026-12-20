@@ -344,14 +344,21 @@ fn native_collection_requires_the_prepared_gather_and_exact_manifest() {
             manifest["sha256"].as_str().unwrap(),
             |p| match p {
                 "ci" => Ok(ci.clone()),
+                "gather" if !registered => panic!("unregistered data must not be read"),
                 "gather" if !corrupt => Ok(gather_bytes.clone()),
                 _ => Ok(Vec::new()),
             },
         )
     };
     assert_eq!(run(&gather, true, false).unwrap(), Some(vec![source]));
-    assert!(run(&gather, false, false).is_err());
-    assert!(run(&gather, true, true).is_err());
+    assert_eq!(
+        run(&gather, false, false).unwrap_err(),
+        "E_COLLECTION_INPUT: unregistered preparation original"
+    );
+    assert_eq!(
+        run(&gather, true, true).unwrap_err(),
+        "E_COLLECTION_INPUT: preparation original digest differs"
+    );
     for pointer in [
         "/result/candidate",
         "/result/manifest_sha256",
