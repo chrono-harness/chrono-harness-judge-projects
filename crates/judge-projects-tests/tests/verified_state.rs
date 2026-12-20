@@ -74,6 +74,7 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
 
 #[cfg(verus_keep_ghost)]
 fn usage_language_examples() {
+    proof { reveal_strlit(""); }
     let locale = state::entrypoint::usage_locale(Some(""), Some("zh"), Some("en"));
     assert(locale@ == "zh"@);
     let forbidden = |_input: u8| -> (out: u8) requires false, { 0 };

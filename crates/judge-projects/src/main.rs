@@ -29,6 +29,7 @@ pub fn usage_locale<'a>(all: Option<&'a str>, messages: Option<&'a str>, lang: O
         },
     },
 {
+    proof { reveal_strlit(""); }
     if let Some(v) = all { if v != "" { return v; } }
     if let Some(v) = messages { if v != "" { return v; } }
     match lang { Some(v) => v, None => "" }
