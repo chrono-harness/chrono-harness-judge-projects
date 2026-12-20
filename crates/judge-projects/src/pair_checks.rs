@@ -35,11 +35,11 @@ pub(crate) fn admit_pair(reciprocal: bool, language: bool) -> (result: Result<()
     Ok(())
 }
 
-pub(crate) fn owned_file<F: FnOnce() -> bool>(exclusive: bool, exists: F) -> (accepted: bool)
-    requires exclusive ==> exists.requires(()),
-    ensures !exclusive ==> !accepted, exclusive ==> exists.ensures((), accepted),
+pub(crate) fn owned_file<F: FnOnce() -> bool>(exclusive: bool, is_file: F) -> (accepted: bool)
+    requires exclusive ==> is_file.requires(()),
+    ensures !exclusive ==> !accepted, exclusive ==> is_file.ensures((), accepted),
 {
-    exclusive && exists()
+    exclusive && is_file()
 }
 
 /// String ordering compares contents, including when two allocations hold the same text.
