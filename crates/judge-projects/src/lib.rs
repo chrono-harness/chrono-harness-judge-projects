@@ -17,6 +17,11 @@ use verified_state::process_record;
 use super::path_components::Status;
 
 verus! {
+pub fn successful_unit(status:&str) -> (accepted:bool)
+    ensures accepted == (status@ == "pass"@ || status@ == "warn"@),
+{
+    status == "pass" || status == "warn"
+}
 pub fn unit_projection<N,T,F,G>(native:Option<N>, platform:F, local:G)
     -> (out:Result<Option<T>,String>)
     where F:FnOnce(N)->Result<T,String>, G:FnOnce()->Result<Option<T>,String>,
@@ -895,6 +900,7 @@ fn check_selected_coverage(
 /// observations retained by each unit; it never reconstructs or replays a
 /// process locally.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 769f875ee1c39ff81c3db45164df93684d1e0bc81432d35023a5bbd02f49751a Read, restage and persist transport JSON in try_steps order under admit_report_unit, reserve_report, executable_pins, successful_unit and required_units_present.
 fn collect_reports(
     req: &Request,
     plan: &Execution,
@@ -940,9 +946,10 @@ fn collect_reports(
         .map_err(|e| format!("E_COLLECTION_INPUT: manifest: {e}"))?;
     let manifest_sha256 = wire::sha256(&bytes);
     let manifest: wire::FullManifest = reader.decode(&bytes)?;
-    if !collection_manifest(&manifest.schema) {
-        return Err("E_COLLECTION_INPUT: unsupported manifest schema".into());
-    }
+    require_all(
+        &[collection_manifest(&manifest.schema)],
+        "E_COLLECTION_INPUT: unsupported manifest schema",
+    )?;
     let native_sources = evidence_query::native_collection_sources(
         &req.observations,
         &manifest_path,
@@ -959,213 +966,249 @@ fn collect_reports(
     let mut removed = BTreeMap::<String, Option<String>>::new();
     let mut test_sources = BTreeMap::<String, Vec<String>>::new();
     let mut removal_sources = BTreeMap::<String, Vec<String>>::new();
-    for input in &manifest.reports {
-        if !verified_state::admit_report_unit(
-            &mut seen,
-            &input.unit,
-            units.contains_key(&input.unit),
-            wire::is_digest(&input.sha256),
-        ) {
-            return Err("E_COLLECTION_INPUT: unknown or duplicate unit report".into());
-        }
-        let expected_path: String = originals.call(json!({"operation":"resolve-original","original":{"path":units[&input.unit].report_path,"sha256":input.sha256},"transport":input.artifacts}))?;
-        if !has_text(Some(&input.path), &expected_path) {
-            return Err(format!(
-                "E_COLLECTION_INPUT: unit report path differs from registration: {}",
-                input.unit
-            ));
-        }
-        if !routes::reserve_report(&mut paths, &input.path, &routes::OutputPaths) {
-            return Err("E_COLLECTION_INPUT: report path collision/overlap".into());
-        }
-        let report_bytes = report_bytes(&mut originals, &input.path, None, report_limit)
-            .map_err(|e| format!("E_COLLECTION_INPUT: {}: {e}", input.unit))?;
-        if !has_text(Some(&wire::sha256(&report_bytes)), &input.sha256) {
-            return Err(format!(
-                "E_COLLECTION_INPUT: report digest mismatch: {}",
-                input.unit
-            ));
-        }
-        let report = read_unit_report(
-            &mut reader,
-            &report_bytes,
-            report_limit,
-            "full unit metadata and original streams exceed registered report bound",
-        )?;
-        if !executable_pins(
-            input.runner_sha256.as_deref(),
-            input.judge_sha256.as_deref(),
-            report["runner"]["sha256"]
-                .as_str()
-                .ok_or("E_COLLECTION_INPUT: missing unit runner")?,
-            report["judge_sha256"].as_str(),
-        ) {
-            return Err(format!(
-                "E_COLLECTION_INPUT: supplied executable pin differs: {}",
-                input.unit
-            ));
-        }
-        if registrations.config()["schema_version"] == 4 {
-            if let Some(transport) = &input.artifacts {
-                originals.call::<()>(json!({"operation":"check-preparation","binding":report["request"]["observations"]["preparation"],"transport":transport}))?;
-            }
-        }
-        let native = native_sources
-            .as_deref()
-            .map(|sources| {
-                evidence_query::native_unit_source(
-                    sources,
-                    &input.unit,
-                    &input.path,
-                    &input.sha256,
-                    &json!(input.artifacts),
-                    &report,
-                )
-            })
-            .transpose()?;
-        let unit_results = validate_unit_report(
+    let accumulated = (
+        &mut seen,
+        &mut tests,
+        &mut test_sources,
+        &mut removed,
+        &mut removal_sources,
+        &mut tools,
+        &mut warnings,
+    );
+    try_steps(
+        (
             &mut originals,
             &mut reader,
-            req,
-            req,
-            registrations,
-            &units,
-            selected,
-            &required,
-            &input.unit,
-            &report,
-            native,
-            &plan,
-            effective,
-            &req.candidate.root,
-            input.artifacts.as_ref(),
-            None,
-            None,
-        )?;
-        for (test, status) in &unit_results.tests {
-            if let Some(previous) = tests.insert(test.clone(), status.clone()) {
-                if previous != *status {
-                    return Err(format!(
-                        "E_COLLECTION_INPUT: conflicting test coverage: {test}"
-                    ));
-                }
-            }
-            test_sources
-                .entry(test.clone())
-                .or_default()
-                .push(input.unit.clone());
-        }
-        for (retired, replacement) in &unit_results.removed {
-            if !verified_state::record_removal(
-                &mut removed,
-                &mut removal_sources,
-                retired,
-                replacement,
+            &mut paths,
+            &mut reports,
+            accumulated,
+        ),
+        manifest.reports.len(),
+        |(originals, reader, paths, reports, accumulated), i| -> Result<_, String> {
+            let (seen, tests, test_sources, removed, removal_sources, tools, warnings) =
+                accumulated;
+            let input = &manifest.reports[i];
+            require_all(
+                &[verified_state::admit_report_unit(
+                    seen,
+                    &input.unit,
+                    units.contains_key(&input.unit),
+                    wire::is_digest(&input.sha256),
+                )],
+                "E_COLLECTION_INPUT: unknown or duplicate unit report",
+            )?;
+            let expected_path: String = originals.call(json!({"operation":"resolve-original","original":{"path":units[&input.unit].report_path,"sha256":input.sha256},"transport":input.artifacts}))?;
+            require_all(
+                &[has_text(Some(&input.path), &expected_path)],
+                "E_COLLECTION_INPUT",
+            )
+            .map_err(|e| {
+                format!(
+                    "{e}: unit report path differs from registration: {}",
+                    input.unit
+                )
+            })?;
+            require_all(
+                &[routes::reserve_report(
+                    paths,
+                    &input.path,
+                    &routes::OutputPaths,
+                )],
+                "E_COLLECTION_INPUT: report path collision/overlap",
+            )?;
+            let report_bytes = report_bytes(originals, &input.path, None, report_limit)
+                .map_err(|e| format!("E_COLLECTION_INPUT: {}: {e}", input.unit))?;
+            require_all(
+                &[has_text(Some(&wire::sha256(&report_bytes)), &input.sha256)],
+                "E_COLLECTION_INPUT",
+            )
+            .map_err(|e| format!("{e}: report digest mismatch: {}", input.unit))?;
+            let report = read_unit_report(
+                reader,
+                &report_bytes,
+                report_limit,
+                "full unit metadata and original streams exceed registered report bound",
+            )?;
+            require_all(
+                &[executable_pins(
+                    input.runner_sha256.as_deref(),
+                    input.judge_sha256.as_deref(),
+                    report["runner"]["sha256"]
+                        .as_str()
+                        .ok_or("E_COLLECTION_INPUT: missing unit runner")?,
+                    report["judge_sha256"].as_str(),
+                )],
+                "E_COLLECTION_INPUT",
+            )
+            .map_err(|e| format!("{e}: supplied executable pin differs: {}", input.unit))?;
+            process_observation(
+                input
+                    .artifacts
+                    .as_ref()
+                    .filter(|_| registrations.config()["schema_version"] == 4),
+                |transport| {
+                    originals.call::<()>(json!({"operation":"check-preparation","binding":report["request"]["observations"]["preparation"],"transport":transport}))
+                },
+            )?;
+            let native = native_sources
+                .as_deref()
+                .map(|sources| {
+                    evidence_query::native_unit_source(
+                        sources,
+                        &input.unit,
+                        &input.path,
+                        &input.sha256,
+                        &json!(input.artifacts),
+                        &report,
+                    )
+                })
+                .transpose()?;
+            let unit_results = validate_unit_report(
+                originals,
+                reader,
+                req,
+                req,
+                registrations,
+                &units,
+                selected,
+                &required,
                 &input.unit,
-            ) {
-                return Err(format!(
-                    "E_COLLECTION_INPUT: conflicting removal coverage: {retired}"
-                ));
-            }
-        }
-        append_unit_warnings(&mut warnings, &input.unit, &report)?;
-        let status = report["status"].as_str().unwrap_or("");
-        if report["schema_version"] != 1
-            || report["scope"] != "configured-judges"
-            || !matches!(status, "pass" | "warn")
-            || report["request"]["scope"] != serde_json::json!({"kind":"unit","unit":input.unit})
-            || report["request"]["base"]["commit"] != req.base.commit
-            || report["request"]["candidate"]["commit"] != req.candidate.commit
-            || report["request"]["candidate"]["tree"] != req.candidate.tree
-            || report["request"]["base"]["tree"] != req.base.tree
-            || report["request"]["registries"]["digest"] != report["registry_digest"]
-            || report["request"]["context"]["sha256"] != req.context.sha256
-            || report["request"]["config_path"] != req.config_path
-            || report["delta"] != serde_json::to_value(&req.delta).unwrap()
-            || report["candidate_tree"] != req.candidate.tree
-            || report["context_digest"] != req.context.sha256
-        {
-            return Err(format!(
-                "E_COLLECTION_INPUT: stale or mismatched report: {}",
-                input.unit
-            ));
-        }
-        let judges = report["judges"]
-            .as_array()
-            .ok_or("E_COLLECTION_INPUT: report judges missing")?;
-        if judges.is_empty() {
-            return Err(format!(
-                "E_COLLECTION_INPUT: incomplete judge evidence: {}",
-                input.unit
-            ));
-        }
-        let retained_artifacts: Value = originals.call(json!({"operation":"restage-map","artifacts":report["artifacts"],"transport":input.artifacts,"directory":".chrono-harness/state/imported/"}))?;
-        let retained_path = format!(".chrono-harness/state/import-{}.json", input.sha256);
-        let destination: std::path::PathBuf =
-            originals.call(json!({"operation":"checked-path","path":retained_path}))?;
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(&report_bytes).map_err(|e| e.to_string())?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if fs::read(&destination).map_err(|e| e.to_string())? != report_bytes {
-                    return Err("E_COLLECTION_INPUT: retained original replaced".into());
+                &report,
+                native,
+                &plan,
+                effective,
+                &req.candidate.root,
+                input.artifacts.as_ref(),
+                None,
+                None,
+            )?;
+            original_coverage(
+                &unit_results,
+                &input.unit,
+                tests,
+                test_sources,
+                removed,
+                removal_sources,
+                "E_COLLECTION_INPUT: conflicting removal coverage",
+            )?;
+            append_unit_warnings(warnings, &input.unit, &report)?;
+            let status = report["status"].as_str().unwrap_or("");
+            require_all(
+                &[
+                    successful_unit(status),
+                    report["schema_version"] == 1,
+                    report["scope"] == "configured-judges",
+                    report["request"]["scope"] == json!({"kind":"unit","unit":input.unit}),
+                    report["request"]["base"]["commit"] == req.base.commit,
+                    report["request"]["candidate"]["commit"] == req.candidate.commit,
+                    report["request"]["candidate"]["tree"] == req.candidate.tree,
+                    report["request"]["base"]["tree"] == req.base.tree,
+                    report["request"]["registries"]["digest"] == report["registry_digest"],
+                    report["request"]["context"]["sha256"] == req.context.sha256,
+                    report["request"]["config_path"] == req.config_path,
+                    report["delta"] == json!(req.delta),
+                    report["candidate_tree"] == req.candidate.tree,
+                    report["context_digest"] == req.context.sha256,
+                ],
+                "E_COLLECTION_INPUT",
+            )
+            .map_err(|e| format!("{e}: stale or mismatched report: {}", input.unit))?;
+            let judges = report["judges"]
+                .as_array()
+                .ok_or("E_COLLECTION_INPUT: report judges missing")?;
+            require_all(&[!judges.is_empty()], "E_COLLECTION_INPUT")
+                .map_err(|e| format!("{e}: incomplete judge evidence: {}", input.unit))?;
+            let retained_artifacts: Value = originals.call(json!({"operation":"restage-map","artifacts":report["artifacts"],"transport":input.artifacts,"directory":".chrono-harness/state/imported/"}))?;
+            let retained_path = format!(".chrono-harness/state/import-{}.json", input.sha256);
+            let destination: std::path::PathBuf =
+                originals.call(json!({"operation":"checked-path","path":retained_path}))?;
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    file.write_all(&report_bytes).map_err(|e| e.to_string())?;
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    require_all(
+                        &[fs::read(&destination).map_err(|e| e.to_string())? == report_bytes],
+                        "E_COLLECTION_INPUT: retained original replaced",
+                    )?;
+                }
+                Err(e) => return Err(e.to_string()),
             }
-            Err(e) => return Err(e.to_string()),
-        }
-        merge_unit_tools(
-            &mut tools,
-            &report,
-            native,
-            "E_COLLECTION_INPUT: conflicting original tool observations",
-        )?;
-        reports.push(serde_json::json!({
-            "unit": input.unit,
-            "path": input.path,
-            "retained_path": retained_path,
-            "retained_artifacts": retained_artifacts,
-            "sha256": input.sha256,
-            "runner_sha256": report["runner"]["sha256"],
-            "judge_sha256": report["judge_sha256"],
-            "status": status,
-            "request_digest": report["request_digest"],
-            "artifacts": input.artifacts,
-        }));
-    }
-    if !verified_state::required_units_present(&required, &seen) {
-        return Err("E_COLLECTION_INPUT: missing required unit report".into());
-    }
+            merge_unit_tools(
+                tools,
+                &report,
+                native,
+                "E_COLLECTION_INPUT: conflicting original tool observations",
+            )?;
+            reports.push(serde_json::json!({
+                "unit": input.unit,
+                "path": input.path,
+                "retained_path": retained_path,
+                "retained_artifacts": retained_artifacts,
+                "sha256": input.sha256,
+                "runner_sha256": report["runner"]["sha256"],
+                "judge_sha256": report["judge_sha256"],
+                "status": status,
+                "request_digest": report["request_digest"],
+                "artifacts": input.artifacts,
+            }));
+            Ok((
+                originals,
+                reader,
+                paths,
+                reports,
+                (
+                    seen,
+                    tests,
+                    test_sources,
+                    removed,
+                    removal_sources,
+                    tools,
+                    warnings,
+                ),
+            ))
+        },
+    )?;
+    require_all(
+        &[verified_state::required_units_present(&required, &seen)],
+        "E_COLLECTION_INPUT: missing required unit report",
+    )?;
     let selected_ids: Vec<_> = selected.iter().cloned().collect();
     check_selected_coverage(&selected_ids, &tests)?;
     let requests = registrations.retirements.as_ref().map_err(Clone::clone)?;
     let deferred = registrations.downstream;
-    for retired in req.impact["retired_tests"]
+    let retired: Vec<_> = req.impact["retired_tests"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
-        let id = retired.to_owned();
-        let expected = verified_state::declared_removal(requests.get(&id), deferred)
-            .ok_or_else(|| format!("E_REQUIRED_TEST_REMOVED: {retired}"))?;
-        if !verified_state::record_removal(
-            &mut removed,
-            &mut removal_sources,
-            &id,
-            expected,
-            "global-obligation",
-        ) {
-            return Err(format!(
-                "E_COLLECTION_INPUT: removal obligation differs from registration: {retired}"
-            ));
-        }
-    }
+        .collect();
+    try_steps(
+        (&mut removed, &mut removal_sources),
+        retired.len(),
+        |(removed, sources), i| {
+            let id = retired[i].to_owned();
+            let expected = verified_state::declared_removal(requests.get(&id), deferred)
+                .ok_or_else(|| format!("E_REQUIRED_TEST_REMOVED: {id}"))?;
+            require_all(
+                &[verified_state::record_removal(
+                    removed,
+                    sources,
+                    &id,
+                    expected,
+                    "global-obligation",
+                )],
+                "E_COLLECTION_INPUT",
+            )
+            .map_err(|e| format!("{e}: removal obligation differs from registration: {id}"))?;
+            Ok::<_, String>((removed, sources))
+        },
+    )?;
     let completion = CollectedCompletion {
         schema: "chrono-collected-completion/v1".into(),
         status: "passed".into(),
@@ -2113,8 +2156,63 @@ fn read_unit_report(
         reader.call(json!({"operation":"expand-scoped-report","report":report}))
     })
 }
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 7eda10c273501001fa08ad83f7a4d89be0697d92ac8d0e10a04a5770f2fee231 Project native Results maps through try_steps, consistent_observation and record_removal into the replay source indexes.
+fn original_coverage(
+    results: &Results,
+    unit: &str,
+    tests: &mut BTreeMap<String, String>,
+    test_sources: &mut BTreeMap<String, Vec<String>>,
+    removed: &mut BTreeMap<String, Option<String>>,
+    removal_sources: &mut BTreeMap<String, Vec<String>>,
+    conflict: &str,
+) -> Result<(), String> {
+    let entries: Vec<_> = results.tests.iter().collect();
+    try_steps(
+        (tests, test_sources),
+        entries.len(),
+        |(tests, sources), i| {
+            let (test, status) = entries[i];
+            let matches = tests.get(test).map(|previous| previous == status);
+            require_all(
+                &[verified_state::consistent_observation(matches)],
+                "E_COLLECTION_INPUT",
+            )
+            .map_err(|e| format!("{e}: conflicting test coverage: {test}"))?;
+            tests.insert(test.clone(), status.clone());
+            sources
+                .entry(test.clone())
+                .or_default()
+                .push(unit.to_owned());
+            Ok::<_, String>((tests, sources))
+        },
+    )?;
+    let retirements: Vec<_> = results.removed.iter().collect();
+    try_steps(
+        (removed, removal_sources),
+        retirements.len(),
+        |(removed, sources), i| {
+            let (name, replacement) = retirements[i];
+            require_all(
+                &[verified_state::record_removal(
+                    removed,
+                    sources,
+                    name,
+                    replacement,
+                    unit,
+                )],
+                conflict,
+            )
+            .map_err(|e| format!("{e}: {name}"))?;
+            Ok::<_, String>((removed, sources))
+        },
+    )
+    .map(|_| ())
+}
+
 /// Revalidate the original source closure for every complete consumer, without historical execution.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3ab97d12e7201df6fc019c7abe7a7ce17a3414296b60fe8b4d9bb09c28aa2406 Supply manifest, report and session projections to try_steps, source_bound, executable_pins and completed_originals before closing the reader.
 fn verify_completion(
     originals: &mut runtime_session::Session,
     req: &Request,
@@ -2148,62 +2246,63 @@ fn verify_completion(
     let mut removal_sources = BTreeMap::<String, Vec<String>>::new();
     let mut tools = serde_json::Map::new();
     let mut warnings = vec![];
-    if req.scope
-        != Some(wire::Scope::Collect {
-            manifest: completion.source.clone(),
-        })
-    {
-        return Err("E_COLLECTION_INPUT: completed collection scope differs".into());
-    }
+    require_all(
+        &[req.scope
+            == Some(wire::Scope::Collect {
+                manifest: completion.source.clone(),
+            })],
+        "E_COLLECTION_INPUT: completed collection scope differs",
+    )?;
     let manifest_bound = r.config()["execution_units"]["collection_limits"]["manifest_bytes"]
         .as_u64()
         .ok_or("manifest bound")?;
     let manifest_bytes = report_bytes(originals, &completion.source, artifacts, manifest_bound)?;
-    if !verified_state::within_collection_bound(manifest_bytes.len() as u64, manifest_bound)
-        || !has_text(
-            Some(&wire::sha256(&manifest_bytes)),
-            &completion.source_sha256,
-        )
-    {
-        return Err("E_COLLECTION_INPUT: completed manifest bytes/bound differ".into());
-    }
+    require_all(
+        &[
+            verified_state::within_collection_bound(manifest_bytes.len() as u64, manifest_bound),
+            has_text(
+                Some(&wire::sha256(&manifest_bytes)),
+                &completion.source_sha256,
+            ),
+        ],
+        "E_COLLECTION_INPUT: completed manifest bytes/bound differ",
+    )?;
     let manifest: wire::FullManifest = reader.decode(&manifest_bytes)?;
-    if !collection_manifest(&manifest.schema) {
-        return Err("E_COLLECTION_INPUT: completed manifest schema differs".into());
-    }
-    if manifest.reports.len() != completion.reports.len()
-        || manifest
-            .reports
-            .iter()
-            .zip(&completion.reports)
-            .any(|(a, b)| {
-                !source_bound(
-                    b["unit"].as_str(),
-                    b["path"].as_str(),
-                    b["sha256"].as_str(),
-                    &a.unit,
-                    &a.path,
-                    &a.sha256,
-                )
-            })
-    {
-        return Err("E_COLLECTION_INPUT: completion manifest sources differ".into());
-    }
-    if manifest
-        .reports
-        .iter()
-        .zip(&completion.reports)
-        .any(|(a, b)| {
-            !executable_pins(
+    require_all(
+        &[collection_manifest(&manifest.schema)],
+        "E_COLLECTION_INPUT: completed manifest schema differs",
+    )?;
+    let source_error = "E_COLLECTION_INPUT: completion manifest sources differ";
+    require_all(
+        &[manifest.reports.len() == completion.reports.len()],
+        source_error,
+    )?;
+    try_steps((), manifest.reports.len(), |(), i| {
+        let (a, b) = (&manifest.reports[i], &completion.reports[i]);
+        require_all(
+            &[source_bound(
+                b["unit"].as_str(),
+                b["path"].as_str(),
+                b["sha256"].as_str(),
+                &a.unit,
+                &a.path,
+                &a.sha256,
+            )],
+            source_error,
+        )
+    })?;
+    try_steps((), manifest.reports.len(), |(), i| {
+        let (a, b) = (&manifest.reports[i], &completion.reports[i]);
+        require_all(
+            &[executable_pins(
                 a.runner_sha256.as_deref(),
                 a.judge_sha256.as_deref(),
                 b["runner_sha256"].as_str().unwrap_or_default(),
                 b["judge_sha256"].as_str(),
-            )
-        })
-    {
-        return Err("E_COLLECTION_INPUT: completed manifest executable pin differs".into());
-    }
+            )],
+            "E_COLLECTION_INPUT: completed manifest executable pin differs",
+        )
+    })?;
     let limit = r.config()["execution_units"]["collection_limits"]["report_bytes"]
         .as_u64()
         .ok_or("report limit")?;
@@ -2213,137 +2312,180 @@ fn verify_completion(
         &completion.source_sha256,
         |path| report_bytes(originals, path, artifacts, limit),
     )?;
-    for source in &completion.reports {
-        let unit = source["unit"].as_str().ok_or("unit")?.to_owned();
-        let address = source["retained_path"]
-            .as_str()
-            .ok_or("original source address")?;
-        if !verified_state::admit_report_unit(&mut seen, &unit, units.contains_key(&unit), true)
-            || !has_text(source["path"].as_str(), &originals.call::<String>(
-                json!({"operation":"resolve-original","original":{"path":units[&unit].report_path,"sha256":source["sha256"].as_str().ok_or("source digest")?},"transport":source["artifacts"]}))?) {
-            return Err("E_COLLECTION_INPUT: completion source set".into());
-        }
-        let bytes = report_bytes(originals, address, artifacts, limit)?;
-        if !verified_state::within_collection_bound(bytes.len() as u64, limit)
-            || !has_text(source["sha256"].as_str(), &wire::sha256(&bytes))
-            || !has_text(
-                Some(address),
-                &format!(
-                    ".chrono-harness/state/import-{}.json",
-                    source["sha256"].as_str().ok_or("original digest")?
-                ),
-            )
-        {
-            return Err("E_COLLECTION_INPUT: original source bytes/address".into());
-        }
-        let report = read_unit_report(
-            &mut reader,
-            &bytes,
-            limit,
-            "original report metadata and streams exceed registered bound",
-        )?;
-        if source["runner_sha256"] != report["runner"]["sha256"]
-            || source["judge_sha256"] != report["judge_sha256"]
-            || source["status"] != report["status"]
-            || source["request_digest"] != report["request_digest"]
-        {
-            return Err("E_COLLECTION_INPUT: completion source projection differs".into());
-        }
-        append_unit_warnings(&mut warnings, &unit, &report)?;
-        let resolved: Value = originals.call(json!({"operation":"resolve-map","artifacts":source.get("retained_artifacts").unwrap_or(&json!({})),"closure":artifacts}))?;
-        let native = native_sources
-            .as_deref()
-            .map(|sources| {
-                evidence_query::native_unit_source(
-                    sources,
+    let accumulated = (
+        &mut seen,
+        &mut tests,
+        &mut test_sources,
+        &mut removed,
+        &mut removal_sources,
+        &mut tools,
+        &mut warnings,
+    );
+    try_steps(
+        (originals, &mut reader, accumulated),
+        completion.reports.len(),
+        |(originals, reader, accumulated), i| -> Result<_, String> {
+            let (seen, tests, test_sources, removed, removal_sources, tools, warnings) =
+                accumulated;
+            let source = &completion.reports[i];
+            let unit = source["unit"].as_str().ok_or("unit")?.to_owned();
+            let address = source["retained_path"]
+                .as_str()
+                .ok_or("original source address")?;
+            let error = "E_COLLECTION_INPUT: completion source set";
+            require_all(
+                &[verified_state::admit_report_unit(
+                    seen,
                     &unit,
-                    source["path"].as_str().ok_or("original path")?,
-                    source["sha256"].as_str().ok_or("original digest")?,
-                    &source["artifacts"],
-                    &report,
-                )
-            })
-            .transpose()?;
-        let verified = validate_unit_report(
-            originals,
-            &mut reader,
-            req,
-            current,
-            r,
-            &units,
-            &selected,
-            &required,
-            &unit,
-            &report,
-            native,
-            plan,
-            effective,
-            declaration_root,
-            None,
-            Some(&resolved),
-            artifacts,
-        )?;
-        for (test, status) in verified.tests {
-            tests.insert(test.clone(), status);
-            test_sources.entry(test).or_default().push(unit.to_owned());
-        }
-        for (test, replacement) in verified.removed {
-            if !verified_state::record_removal(
-                &mut removed,
-                &mut removal_sources,
-                &test,
-                &replacement,
+                    units.contains_key(&unit),
+                    true,
+                )],
+                error,
+            )?;
+            let resolved:String = originals.call(json!({"operation":"resolve-original","original":{"path":units[&unit].report_path,"sha256":source["sha256"].as_str().ok_or("source digest")?},"transport":source["artifacts"]}))?;
+            require_all(&[has_text(source["path"].as_str(), &resolved)], error)?;
+            let bytes = report_bytes(originals, address, artifacts, limit)?;
+            let digest = source["sha256"].as_str();
+            require_all(
+                &[
+                    verified_state::within_collection_bound(bytes.len() as u64, limit),
+                    has_text(digest, &wire::sha256(&bytes)),
+                    has_text(
+                        Some(address),
+                        &format!(
+                            ".chrono-harness/state/import-{}.json",
+                            digest.unwrap_or_default()
+                        ),
+                    ),
+                ],
+                "E_COLLECTION_INPUT: original source bytes/address",
+            )?;
+            let report = read_unit_report(
+                reader,
+                &bytes,
+                limit,
+                "original report metadata and streams exceed registered bound",
+            )?;
+            require_all(
+                &[
+                    source["runner_sha256"] == report["runner"]["sha256"],
+                    source["judge_sha256"] == report["judge_sha256"],
+                    source["status"] == report["status"],
+                    source["request_digest"] == report["request_digest"],
+                ],
+                "E_COLLECTION_INPUT: completion source projection differs",
+            )?;
+            append_unit_warnings(warnings, &unit, &report)?;
+            let resolved: Value = originals.call(json!({"operation":"resolve-map","artifacts":source.get("retained_artifacts").unwrap_or(&json!({})),"closure":artifacts}))?;
+            let native = native_sources
+                .as_deref()
+                .map(|sources| {
+                    evidence_query::native_unit_source(
+                        sources,
+                        &unit,
+                        source["path"].as_str().ok_or("original path")?,
+                        source["sha256"].as_str().ok_or("original digest")?,
+                        &source["artifacts"],
+                        &report,
+                    )
+                })
+                .transpose()?;
+            let verified = validate_unit_report(
+                originals,
+                reader,
+                req,
+                current,
+                r,
+                &units,
+                &selected,
+                &required,
                 &unit,
-            ) {
-                return Err("removal source conflict".into());
-            }
-        }
-        merge_unit_tools(&mut tools, &report, native, "original tool conflict")?;
-    }
+                &report,
+                native,
+                plan,
+                effective,
+                declaration_root,
+                None,
+                Some(&resolved),
+                artifacts,
+            )?;
+            original_coverage(
+                &verified,
+                &unit,
+                tests,
+                test_sources,
+                removed,
+                removal_sources,
+                "removal source conflict",
+            )?;
+            merge_unit_tools(tools, &report, native, "original tool conflict")?;
+            Ok((
+                originals,
+                reader,
+                (
+                    seen,
+                    tests,
+                    test_sources,
+                    removed,
+                    removal_sources,
+                    tools,
+                    warnings,
+                ),
+            ))
+        },
+    )?;
     let requests = r.retirements.as_ref().map_err(Clone::clone)?;
-    for retired in req.impact["retired_tests"]
+    let retired: Vec<_> = req.impact["retired_tests"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
-        let id = retired.to_owned();
-        let expected = requests.get(&id).ok_or("retirement declaration")?;
-        if !verified_state::record_removal(
-            &mut removed,
-            &mut removal_sources,
-            &id,
-            expected,
-            "global-obligation",
-        ) {
-            return Err("removal source conflict".into());
-        }
-    }
+        .collect();
+    try_steps(
+        (&mut removed, &mut removal_sources),
+        retired.len(),
+        |(removed, sources), i| {
+            let id = retired[i].to_owned();
+            let expected = requests.get(&id).ok_or("retirement declaration")?;
+            require_all(
+                &[verified_state::record_removal(
+                    removed,
+                    sources,
+                    &id,
+                    expected,
+                    "global-obligation",
+                )],
+                "removal source conflict",
+            )?;
+            Ok::<_, String>((removed, sources))
+        },
+    )?;
     let selected_ids: Vec<_> = selected.into_iter().collect();
     check_selected_coverage(&selected_ids, &tests)?;
-    if !completed_originals(
-        &completion.schema,
-        &completion.status,
-        results.scope.as_deref(),
-        &results.plan,
-        &plan.identity,
-        results.executed.len(),
-        results.blocked.len(),
-        CompletionProjection {
-            selected: results.selected == selected_ids,
-            removed: results.removed == removed,
-            warnings: completion.warnings == warnings,
-            test_sources: completion.test_sources == test_sources,
-            removal_sources: completion.removal_sources == removal_sources,
-            required_units_present: verified_state::required_units_present(&required, &seen),
-            required_units: completion.required_units == required,
-            global_selected: completion.global_selected == selected_ids,
-            tests: results.tests == tests,
-            tools: completion.tools == Value::Object(tools),
-        },
-    ) {
-        return Err("E_COLLECTION_INPUT: completed original coverage/tools differ".into());
-    }
+    require_all(
+        &[completed_originals(
+            &completion.schema,
+            &completion.status,
+            results.scope.as_deref(),
+            &results.plan,
+            &plan.identity,
+            results.executed.len(),
+            results.blocked.len(),
+            CompletionProjection {
+                selected: results.selected == selected_ids,
+                removed: results.removed == removed,
+                warnings: completion.warnings == warnings,
+                test_sources: completion.test_sources == test_sources,
+                removal_sources: completion.removal_sources == removal_sources,
+                required_units_present: verified_state::required_units_present(&required, &seen),
+                required_units: completion.required_units == required,
+                global_selected: completion.global_selected == selected_ids,
+                tests: results.tests == tests,
+                tools: completion.tools == Value::Object(tools),
+            },
+        )],
+        "E_COLLECTION_INPUT: completed original coverage/tools differ",
+    )?;
     reader.close()?;
     Ok(())
 }

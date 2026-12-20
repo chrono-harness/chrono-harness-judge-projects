@@ -123,6 +123,10 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
 
 #[cfg(verus_keep_ghost)]
 fn findings_are_consistent_with_status() {
+    let warn = state::project_dispatch::successful_unit("warn");
+    let fail = state::project_dispatch::successful_unit("fail");
+    let unknown = state::project_dispatch::successful_unit("");
+    assert(warn && !fail && !unknown);
     use state::project_dispatch::{unit_projection,contribution,checked_process};
     let miss = checked_process(None::<u8>,|r:u8| -> (ok:bool) requires false, { true });
     let fail = checked_process(Some(1u8),|r:u8| -> (ok:bool) ensures !ok, { false });
