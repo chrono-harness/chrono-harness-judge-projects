@@ -728,6 +728,13 @@ fn nonfirst_output_pair_holds_worker<M: state::operation_claims::Conflict>(
 #[cfg(verus_keep_ghost)]
 fn capacity_and_failed_dependencies_change_different_sets() {
     use state::project_dispatch::{Claim, claim, scheduler_wait};
+    use state::project_dispatch::{claim_effect,finish_or_hold};
+    let never = || -> (r:Option<u8>) requires false, { None };
+    let waiting_action = claim_effect(Claim::Wait,never,never);
+    let blocked_action = claim_effect(Claim::Block, || -> (r:Option<u8>) ensures r == Some(3u8), { Some(3) },never);
+    let held = finish_or_hold(2u8,true,|s:u8| -> (r:Result<(),String>) requires false, { Ok(()) });
+    assert(waiting_action == (None,false) && blocked_action == (Some(3u8),true));
+    assert(held == Ok::<_,String>(Some(2u8)));
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut pending = std::collections::BTreeSet::new();
     let mut running = std::collections::BTreeSet::new();

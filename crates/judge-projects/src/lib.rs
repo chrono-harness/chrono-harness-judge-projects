@@ -357,6 +357,79 @@ pub(crate) fn unit_plan_receipt(plan: &str, expected_plan: &str, scope: Option<&
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claim { Wait, Block, Start }
 
+type Schedule<S> = (std::collections::BTreeSet<usize>, std::collections::BTreeSet<usize>, S);
+
+/// A round either removes pending work or joins a worker. A stalled graph cannot publish a result.
+pub(crate) fn drive<S,F>(initial:Schedule<S>,round:F) -> (out:Result<Schedule<S>,String>)
+    where F: Fn(Schedule<S>) -> Result<Schedule<S>,String>,
+    requires btree_set_inv(&initial.0), btree_set_inv(&initial.1),
+        forall|s:Schedule<S>| #[trigger] round.requires((s,)),
+        forall|s:Schedule<S>,t:Schedule<S>| #[trigger] round.ensures((s,),Ok(t))
+            ==> btree_set_inv(&t.0) && btree_set_inv(&t.1),
+    ensures out matches Ok(last) ==> last.0@.len() == 0 && last.1@.len() == 0,
+        initial.0@.len() == 0 && initial.1@.len() == 0 ==> out == Ok::<_,String>(initial),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut current = initial;
+    while current.0.len() != 0 || current.1.len() != 0
+        invariant btree_set_inv(&current.0), btree_set_inv(&current.1),
+            initial.0@.len() == 0 && initial.1@.len() == 0 ==> current == initial,
+            forall|s:Schedule<S>| #[trigger] round.requires((s,)),
+            forall|s:Schedule<S>,t:Schedule<S>| #[trigger] round.ensures((s,),Ok(t))
+                ==> btree_set_inv(&t.0) && btree_set_inv(&t.1),
+        decreases current.0@.len(), current.1@.len(),
+    {
+        let pending = current.0.len();
+        let running = current.1.len();
+        let observed = round(current);
+        assert(round.ensures((current,),observed));
+        let next = match observed { Ok(s) => s, Err(e) => return Err(e) };
+        if next.0.len() > pending || (next.0.len() == pending && next.1.len() >= running) {
+            return Err("scheduler made no progress".to_string());
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+pub(crate) fn claim_effect<T,B,F>(action:Claim,blocked:B,launch:F) -> (out:(Option<T>,bool))
+    where B: FnOnce()->Option<T>, F:FnOnce()->Option<T>,
+    requires action == Claim::Block ==> blocked.requires(()), action == Claim::Start ==> launch.requires(()),
+    ensures out.1 == (action != Claim::Wait), match action {
+        Claim::Wait => out.0.is_none(), Claim::Block => blocked.ensures((),out.0),
+        Claim::Start => launch.ensures((),out.0),
+    },
+{
+    match action { Claim::Wait => (None,false), Claim::Block => (blocked(),true), Claim::Start => (launch(),true) }
+}
+
+pub fn resource_check<F:FnOnce()->bool>(ready:bool,running:usize,limit:usize,overlap:F) -> (conflict:bool)
+    requires ready && running < limit ==> overlap.requires(()),
+    ensures if ready && running < limit { overlap.ensures((),conflict) } else { !conflict },
+{
+    ready && running < limit && overlap()
+}
+
+pub fn finish_or_hold<T,F:FnOnce(T)->Result<(),String>>(state:T,keep:bool,finish:F)
+    -> (out:Result<Option<T>,String>)
+    requires !keep ==> finish.requires((state,)),
+    ensures if keep { out == Ok::<_,String>(Some(state)) } else { match out {
+        Ok(value) => value.is_none() && finish.ensures((state,),Ok(())),
+        Err(e) => finish.ensures((state,),Err(e)),
+    }},
+{
+    if keep { return Ok(Some(state)); }
+    match finish(state) { Ok(()) => Ok(None), Err(e) => Err(e) }
+}
+
+pub fn publish_operation<T,R,F:FnOnce(T,R)->(R,Option<T>)>(state:Option<T>,row:R,publish:F)
+    -> (out:(R,Option<T>))
+    requires forall|s:T| state == Some(s) ==> #[trigger] publish.requires((s,row)),
+    ensures match state { None => out == (row,None), Some(s) => publish.ensures((s,row),out) },
+{
+    match state { None => (row,None), Some(s) => publish(s,row) }
+}
+
 /// Only the coordinator may transfer a pending operation to the live set.
 pub(crate) fn claim(
     pending: &mut std::collections::BTreeSet<usize>,
@@ -504,6 +577,7 @@ impl Results {
 }
 /// Execute a plan admitted by the installed routes judge.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 121b25cb57d6642caf8dee0bf34522e0a865c8a9fe3244aedec2206b5d7b434e Supply scoped worker launch, channel receive, tracing and Runner finalization to drive, try_steps, claim, claim_effect and scheduler_wait.
 fn execute(
     plan: &Execution,
     routes: &Routes,
@@ -532,71 +606,80 @@ fn execute(
     };
     // Scoped threads are joined even if a launch, receipt or worker fails. Claims
     // are acquired together by this sole coordinator, never inside workers.
-    let (rows, deferred) = std::thread::scope(|scope| {
+    let (rows, deferred) = std::thread::scope(|scope| -> Result<_, String> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pending: BTreeSet<usize> = (0..plan.operations.len()).collect();
-        let mut running = BTreeSet::new();
-        let mut rows = BTreeMap::new();
-        let mut deferred = Vec::new();
-        while !pending.is_empty() || !running.is_empty() {
-            let mut progressed = false;
-            for &index in &dispatch.order {
-                if !pending.contains(&index) {
-                    continue;
-                }
-                let op = &plan.operations[index];
-                let prerequisites =
-                    verified_state::prerequisite_status(&op.predecessors, &statuses);
-                let limit = dispatch.max_running.get();
-                let conflict = prerequisites == verified_state::Prerequisites::Passed
-                    && running.len() < limit
-                    && plan.scheduling.as_ref().is_some_and(|policy| {
-                        running.iter().any(|i: &usize| {
-                            policy.claims[&op.method.operation].overlaps(
-                                &policy.claims[&plan.operations[*i].method.operation],
-                                &routes::OutputPaths,
-                            )
-                        })
-                    });
-                let action = claim(
-                    &mut pending,
-                    &mut running,
-                    index,
-                    limit,
-                    prerequisites == verified_state::Prerequisites::Blocked,
-                    prerequisites == verified_state::Prerequisites::Waiting,
-                    conflict,
-                );
-                if action == Claim::Wait {
-                    continue;
-                }
-                progressed = true;
-                if action == Claim::Block {
-                    tracing::info!(
-                        event_id = "projects.operation_blocked",
-                        operation = op.method.operation,
-                        "failed prerequisite"
-                    );
-                    let row = OperationResult {
-                        operation: op.method.operation.clone(),
-                        status: "blocked".into(),
-                        receipt: None,
-                        error: Some("failed prerequisite".into()),
-                        original: None,
-                    };
-                    statuses.insert(row.operation.clone(), row.status.clone());
-                    rows.insert(index, row);
-                    continue;
-                }
-                let tx = tx.clone();
-                let dispatch = tracing::dispatcher::get_default(Clone::clone);
-                let parent = tracing::Span::current();
-                tracing::info!(
-                    event_id = "projects.operation_dispatched",
-                    operation = op.method.operation,
-                    "operation worker dispatched"
-                );
-                let launch = std::thread::Builder::new().spawn_scoped(scope, move || {
+        let pending: BTreeSet<usize> = (0..plan.operations.len()).collect();
+        let initial = (
+            pending,
+            BTreeSet::new(),
+            (&mut statuses, BTreeMap::new(), Vec::new()),
+        );
+        let (_, _, (_, rows, deferred)) = drive(
+            initial,
+            |(pending, running, (statuses, rows, deferred))| {
+                let start = (pending, running, statuses, rows, false);
+                let (pending, mut running, statuses, mut rows, progressed) = try_steps(
+                    start,
+                    dispatch.order.len(),
+                    |(mut pending, mut running, statuses, mut rows, progressed),
+                     position|
+                     -> Result<_, String> {
+                        let index = dispatch.order[position];
+                        let op = &plan.operations[index];
+                        let prerequisites =
+                            verified_state::prerequisite_status(&op.predecessors, &statuses);
+                        let limit = dispatch.max_running.get();
+                        let conflict = resource_check(
+                            prerequisites == verified_state::Prerequisites::Passed,
+                            running.len(),
+                            limit,
+                            || {
+                                plan.scheduling.as_ref().is_some_and(|policy| {
+                                    running.iter().any(|i: &usize| {
+                                        policy.claims[&op.method.operation].overlaps(
+                                            &policy.claims[&plan.operations[*i].method.operation],
+                                            &routes::OutputPaths,
+                                        )
+                                    })
+                                })
+                            },
+                        );
+                        let action = claim(
+                            &mut pending,
+                            &mut running,
+                            index,
+                            limit,
+                            prerequisites == verified_state::Prerequisites::Blocked,
+                            prerequisites == verified_state::Prerequisites::Waiting,
+                            conflict,
+                        );
+                        let (result, acted) = claim_effect(
+                            action,
+                            || {
+                                tracing::info!(
+                                    event_id = "projects.operation_blocked",
+                                    operation = op.method.operation,
+                                    "failed prerequisite"
+                                );
+                                let row = OperationResult {
+                                    operation: op.method.operation.clone(),
+                                    status: "blocked".into(),
+                                    receipt: None,
+                                    error: Some("failed prerequisite".into()),
+                                    original: None,
+                                };
+                                Some(row)
+                            },
+                            || {
+                                let tx = tx.clone();
+                                let dispatch = tracing::dispatcher::get_default(Clone::clone);
+                                let parent = tracing::Span::current();
+                                tracing::info!(
+                                    event_id = "projects.operation_dispatched",
+                                    operation = op.method.operation,
+                                    "operation worker dispatched"
+                                );
+                                let launch = std::thread::Builder::new().spawn_scoped(scope, move || {
                     tracing::dispatcher::with_default(&dispatch, || {
                         let _parent = parent.enter();
                         let span = tracing::info_span!(
@@ -634,63 +717,85 @@ fn execute(
                         let _ = tx.send((index, row, retained));
                     });
                 });
-                if let Err(error) = launch {
-                    running.remove(&index);
-                    let row = OperationResult {
-                        operation: op.method.operation.clone(),
-                        status: "error".into(),
-                        receipt: None,
-                        error: Some(format!("operation worker launch: {error}")),
-                        original: None,
-                    };
-                    statuses.insert(row.operation.clone(), row.status.clone());
-                    rows.insert(index, row);
-                }
-            }
-            if scheduler_wait(running.len(), pending.len(), progressed)
-                .expect("validated operation graph has no ready work")
-            {
-                let operations: Vec<_> = running
-                    .iter()
-                    .map(|i| &plan.operations[*i].method.operation)
-                    .collect();
-                tracing::info!(event_id = "projects.scheduler_wait", running_operations = %serde_json::to_string(&operations).expect("operation identities serialize"), "waiting for an owned worker result");
-                let (index, row, retained) =
-                    rx.recv().expect("owned workers always send terminal rows");
-                running.remove(&index);
-                if let Some(compiler) = retained {
-                    deferred.push((index, compiler));
-                }
-                statuses.insert(row.operation.clone(), row.status.clone());
-                rows.insert(index, row);
-            }
-        }
+                                launch.err().map(|error| {
+                                    running.remove(&index);
+                                    OperationResult {
+                                        operation: op.method.operation.clone(),
+                                        status: "error".into(),
+                                        receipt: None,
+                                        error: Some(format!("operation worker launch: {error}")),
+                                        original: None,
+                                    }
+                                })
+                            },
+                        );
+                        process_observation(result, |row| {
+                            statuses.insert(row.operation.clone(), row.status.clone());
+                            rows.insert(index, row);
+                            Ok::<_, String>(())
+                        })?;
+                        Ok((pending, running, statuses, rows, progressed || acted))
+                    },
+                )?;
+                let wait = scheduler_wait(running.len(), pending.len(), progressed)
+                    .ok_or("validated operation graph has no ready work")?;
+                let mut deferred = deferred;
+                branch(
+                    wait,
+                    || {
+                        let operations: Vec<_> = running
+                            .iter()
+                            .map(|i| &plan.operations[*i].method.operation)
+                            .collect();
+                        tracing::info!(event_id = "projects.scheduler_wait", running_operations = %serde_json::to_string(&operations).expect("operation identities serialize"), "waiting for an owned worker result");
+                        let (index, row, retained) = rx.recv().map_err(|e| e.to_string())?;
+                        require_all(
+                            &[running.remove(&index)],
+                            "worker result not owned by scheduler",
+                        )?;
+                        deferred.extend(retained.map(|compiler| (index, compiler)));
+                        statuses.insert(row.operation.clone(), row.status.clone());
+                        rows.insert(index, row);
+                        Ok::<_, String>(())
+                    },
+                    || Ok(()),
+                )?;
+                Ok((pending, running, (statuses, rows, deferred)))
+            },
+        )?;
         tracing::info!(
             event_id = "projects.workers_join",
             "leaving scheduler scope; owned worker threads must still join"
         );
-        (rows, deferred)
-    });
+        Ok((rows, deferred))
+    })?;
     tracing::info!(
         event_id = "projects.workers_joined",
         "all operation workers joined"
     );
     // Each producer session still owns the exact files and its durable result.
     // A failed or unknown consumer leaves the originals available to diagnose it.
-    let all_passed = rows.values().all(|row| row.status == "passed");
-    for (index, compiler) in deferred {
+    let all_passed = rows
+        .values()
+        .all(|row| has_text(Some(&row.status), "passed"));
+    let mut retained = deferred.into_iter();
+    let count = retained.len();
+    try_steps(&mut retained, count, |retained, _| {
+        let (index, compiler) = retained
+            .next()
+            .ok_or("missing retained compiler operation")?;
         compiler.finish(&rows[&index], all_passed)?;
-    }
-    for row in rows.into_values() {
-        if row.status == "blocked" {
-            results.blocked.push(row);
-        } else {
-            results.executed.push(row);
-        }
-    }
-    for (test, p) in &plan.selected {
-        verified_state::record_executed_test(&mut results.tests, test, &p.operations, &statuses);
-    }
+        Ok::<_, String>(retained)
+    })?;
+    (results.blocked, results.executed) = rows
+        .into_values()
+        .partition(|row| has_text(Some(&row.status), "blocked"));
+    let selected: Vec<_> = plan.selected.iter().collect();
+    try_steps(&mut results.tests, selected.len(), |tests, i| {
+        let (test, p) = selected[i];
+        verified_state::record_executed_test(tests, test, &p.operations, &statuses);
+        Ok::<_, String>(tests)
+    })?;
     state.finish(&mut results)?;
     Ok(results)
 }
@@ -713,6 +818,7 @@ fn reported_coverage_cause(bytes: &[u8], complete: bool) -> Option<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2d37fe6dd8f15c6cd1ba74943e9d3e905bb9d479fed22450d5ad4bad74ee82a4 Supply command, receipt and lease IO to operation_result, publish_operation, retain_for_consumer, finish_or_hold and published_operation.
 fn execute_operation(
     plan: &Execution,
     index: usize,
@@ -761,21 +867,19 @@ fn execute_operation(
             }
         },
     );
-    if let Some(state) = state {
+    publish_operation(state, row, |state, row| {
         let mut retained = None;
         let original = state.write_result(&row).and_then(|reference| {
-            if state::retain_for_consumer(
+            let keep = state::retain_for_consumer(
                 row.status == "passed",
                 state.owns_compiler_output(),
                 op.method.argv.first().map(String::as_str).unwrap_or(""),
-                plan.operations
-                    .iter()
-                    .any(|other| other.predecessors.contains(&row.operation)),
-            ) {
-                retained = Some(state);
-            } else {
-                state.finish(&row, true)?;
-            }
+                first_match(&plan.operations, |other| {
+                    other.predecessors.contains(&row.operation)
+                })
+                .is_some(),
+            );
+            retained = finish_or_hold(state, keep, |state| state.finish(&row, true))?;
             Ok(reference)
         });
         let row =
@@ -784,9 +888,7 @@ fn execute_operation(
                 None => format!("operation original publication: {error}"),
             });
         (row, retained)
-    } else {
-        (row, None)
-    }
+    })
 }
 /// Validate the caller's affected pairs in a fixed project registry.
 #[cfg(not(verus_keep_ghost))]
