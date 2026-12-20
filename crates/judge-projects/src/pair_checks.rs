@@ -17,6 +17,31 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+pub(crate) fn link_field(forward: bool, field: &str) -> (key: &str)
+    ensures key@ == if forward { field@ } else { "tests_for"@ },
+{
+    if forward { field } else { "tests_for" }
+}
+
+pub(crate) enum PairError { Link, Language }
+
+pub(crate) fn admit_pair(reciprocal: bool, language: bool) -> (result: Result<(), PairError>)
+    ensures result.is_ok() == (reciprocal && language),
+        (result == Err::<(), PairError>(PairError::Link)) == !reciprocal,
+        (result == Err::<(), PairError>(PairError::Language)) == (reciprocal && !language),
+{
+    if !reciprocal { return Err(PairError::Link); }
+    if !language { return Err(PairError::Language); }
+    Ok(())
+}
+
+pub(crate) fn owned_file<F: FnOnce() -> bool>(exclusive: bool, exists: F) -> (accepted: bool)
+    requires exclusive ==> exists.requires(()),
+    ensures !exclusive ==> !accepted, exclusive ==> exists.ensures((), accepted),
+{
+    exclusive && exists()
+}
+
 /// String ordering compares contents, including when two allocations hold the same text.
 pub proof fn string_order_compares_text()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
@@ -359,9 +384,11 @@ pub(crate) struct Columns<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl RegistryColumns for Columns<'_> {
+    // verus-boundary e6e89cec57e1be67257ce1c7dc068b0da53ff7965b5142b07e3dab7a34217702 Read the length of the decoded JSON registry array.
     fn len(&self) -> usize {
         self.rows.len()
     }
+    // verus-boundary 1758c5ad69e1d0864743d920bfff4e48e46e4ba683ed8ba6dd8cdfd0f72cf804 Expose a named JSON cell to lookup_row without converting its value.
     fn get(&self, row: usize, col: usize) -> Option<&str> {
         self.names
             .get(col)
@@ -370,6 +397,7 @@ impl RegistryColumns for Columns<'_> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c2b1159b596e6dc16d781b7a3f85384249a47c29355b8f6bac9822beac897142 Map the index returned by lookup_row to the original borrowed JSON row.
 pub(crate) fn registered_row<'a>(
     rows: &'a [Value],
     columns: &[&str],
@@ -416,21 +444,20 @@ struct RegistryLinks<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl verified_languages::PairTable for RegistryLinks<'_> {
+    // verus-boundary e6e89cec57e1be67257ce1c7dc068b0da53ff7965b5142b07e3dab7a34217702 Supply the actual number of rows to the unique link proof.
     fn len(&self) -> usize {
         self.rows.len()
     }
 
+    // verus-boundary df948fc61ae7c0266b821af0843b7e8db559b474d9c50d118f2bb1695c0f9e77 Read the JSON field chosen by link_field from the requested row.
     fn link(&self, index: usize, forward: bool) -> Option<&str> {
-        let field = if forward {
-            self.test_field
-        } else {
-            "tests_for"
-        };
+        let field = link_field(forward, self.test_field);
         self.rows[index][field].as_str()
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c69cc5b081d52270b4c21296657a8a65ba166a0d23117cc9a99c49f1583aec9c Decode registry fields for lookup_pair, dedicated_pair and admit_pair and render their error variants.
 pub(crate) fn dedicated_pair<'a>(
     registry: &Value,
     collection: &'a [Value],
@@ -462,7 +489,7 @@ pub(crate) fn dedicated_pair<'a>(
         rows: collection,
         test_field,
     };
-    if !verified_languages::dedicated_pair(
+    let reciprocal = verified_languages::dedicated_pair(
         &links,
         prefix,
         prod_id,
@@ -471,25 +498,25 @@ pub(crate) fn dedicated_pair<'a>(
         test["tests_for"].as_str(),
         production["kind"].as_str(),
         test["kind"].as_str(),
-    ) {
-        return Err(format!(
-            "E_TEST_PAIR: nonreciprocal/shared dedicated pair {prefix}:{prod_id} and {prefix}:{test_id}"
-        ));
-    }
+    );
     let implementation = &production["language"];
     let testing = &test["language"];
-    if !verified_languages::registered_test_language(
+    let language = verified_languages::registered_test_language(
         registry["schema_version"].as_u64(),
         implementation.as_str(),
         testing.as_str(),
-    ) {
-        let entry = &test["actions"]["execute"];
-        return Err(format!(
+    );
+    admit_pair(reciprocal, language).map_err(|error| match error {
+        PairError::Link => format!(
+            "E_TEST_PAIR: nonreciprocal/shared dedicated pair {prefix}:{prod_id} and {prefix}:{test_id}"
+        ),
+        PairError::Language => format!(
             "E_TEST_LANGUAGE: {prefix}:{prod_id} declares {implementation}, \
              but its dedicated test {prefix}:{test_id} declares {testing} at actions.execute={entry}; \
-             require the same language or the declared shell-to-python exception"
-        ));
-    }
+             require the same language or the declared shell-to-python exception",
+            entry = &test["actions"]["execute"]
+        ),
+    })?;
     Ok((production, test))
 }
 
@@ -506,9 +533,10 @@ pub(crate) fn check<'a>(
 ) -> Result<(), String> {
     let files = filemap["files"].as_array().unwrap();
     let registered = |path: &str, owner: &str| -> Result<(), String> {
-        if registered_row(files, &["path", "owner"], &[path, owner], true).is_none()
-            || !root.join(path).is_file()
-        {
+        if !owned_file(
+            registered_row(files, &["path", "owner"], &[path, owner], true).is_some(),
+            || root.join(path).is_file(),
+        ) {
             return Err(format!(
                 "E_TEST_PAIR: missing/exclusive owner {owner}: {path}"
             ));
@@ -603,6 +631,7 @@ pub(crate) fn check<'a>(
 
 /// The checked method supplies the helper owner and the original process supplies its argv.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8177abc29b3a1ad16eec693ee18fb0240465ef44c89344567ff7864a9e2c4f76 Translate registered_assertion_language errors to diagnostics with the original argv and receipt.
 pub(crate) fn assertion_language(
     registry: &Value,
     production: &str,
