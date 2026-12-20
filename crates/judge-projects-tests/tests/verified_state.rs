@@ -74,6 +74,14 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
 
 #[cfg(verus_keep_ghost)]
 fn usage_language_examples() {
+    let locale = state::entrypoint::usage_locale(Some(""), Some("zh"), Some("en"));
+    assert(locale@ == "zh"@);
+    let forbidden = |_input: u8| -> (out: u8) requires false, { 0 };
+    let invalid = state::entrypoint::entry(0, None, None);
+    let code = state::entrypoint::dispatch(invalid, 7u8,
+        || -> (out: u8) requires false, { 0 }, forbidden, forbidden, forbidden, forbidden,
+        forbidden, forbidden, || -> (out: u8) ensures out == 2, { 2 });
+    assert(code == 2);
     let zh = state::entrypoint::chinese_usage("zh_CN");
     let tag = state::entrypoint::chinese_usage("zh-CN");
     let fallback = state::entrypoint::chinese_usage("");
