@@ -137,12 +137,10 @@ pub struct Registry {
 const NAME: &str = "chrono-judge-registration";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fb137e7fd62b75ff1636602010edc6fe05f9d5b65097ad255e7762dc4463f81f Read the first registered program through first_match and registration_tool before native path resolution.
 fn installed(root: &Path, config: &Value) -> Result<PathBuf, String> {
-    let tool = config["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|t| t["id"] == NAME);
+    let rows = config["tools"].as_array().map_or(&[][..], Vec::as_slice);
+    let tool = crate::verified_state::first_match(rows, |t| t["id"] == NAME).map(|i| &rows[i]);
     let program = registration_tool(
         tool.is_some(),
         tool.and_then(|row| row["program"].as_str()),

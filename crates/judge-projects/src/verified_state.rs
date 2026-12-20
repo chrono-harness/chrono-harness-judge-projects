@@ -71,6 +71,48 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
+/// Walk the actual slice in order and retain the index of the first positive observation.
+pub fn first_match<'a, T, F>(rows: &'a [T], matches_row: F) -> (found: Option<usize>)
+    where F: Fn(&'a T) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==> #[trigger] matches_row.requires((&rows[i],)),
+    ensures match found {
+        Some(i) => i < rows.len() && matches_row.ensures((&rows[i as int],), true)
+            && forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
+        None => forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.ensures((&rows[j],), false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.requires((&rows[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
+        decreases rows.len() - i,
+    {
+        if matches_row(&rows[i]) { return Some(i); }
+        i += 1;
+    }
+    None
+}
+
+pub fn hidden_index(tag: &[u8]) -> (hidden: bool)
+    ensures hidden == (tag.len() > 0 && (97 <= tag@[0] <= 122 || (tag.len() == 1 && tag@[0] == 83))),
+{
+    if tag.is_empty() { return false; }
+    let first = tag[0];
+    (b'a' <= first && first <= b'z') || (tag.len() == 1 && first == b'S')
+}
+
+pub fn unchanged_checkout(head: &str, candidate: &str, tracked: usize,
+    unregistered: Option<usize>, hidden: Option<usize>) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (head@ == candidate@ && tracked == 0 && unregistered.is_none() && hidden.is_none()),
+        out matches Err(e) ==> e@ == "E_SNAPSHOT_DIRTY: operation changed candidate inputs"@,
+{
+    if head != candidate || tracked != 0 || unregistered.is_some() || hidden.is_some() {
+        return Err("E_SNAPSHOT_DIRTY: operation changed candidate inputs");
+    }
+    Ok(())
+}
+
 
 /// Finish a Git reader even when evaluation or observation fails.
 pub(crate) fn with_judge_reader<R, C, F, E, O, X>(

@@ -731,27 +731,30 @@ fn pairs(root: &Path, r: &Registry, affected: &BTreeSet<String>) -> Result<(), S
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4aa53b57f500073444840313be9670765da6e1709324e50439fd5d39db1235c0 Supply Git checkout rows and artifact bytes to first_match, hidden_index and unchanged_checkout.
 fn snapshot_with_reader(
     candidate: &str,
     artifacts: &[String],
     reader: &mut git_reader::Reader,
 ) -> Result<(), String> {
     let state = reader.checkout(artifacts)?;
-    if state.head != candidate
-        || !state.tracked.is_empty()
-        || state.untracked.iter().any(|p| {
-            !artifacts
-                .iter()
-                .any(|a| pair_checks::artifact_matches(p.as_bytes(), a.as_bytes()))
+    let unregistered = verified_state::first_match(&state.untracked, |p| {
+        verified_state::first_match(artifacts, |a| {
+            pair_checks::artifact_matches(p.as_bytes(), a.as_bytes())
         })
-        || state.index_flags.iter().any(|f| {
-            f.tag.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                || f.tag.eq_ignore_ascii_case("S")
-        })
-    {
-        return Err("E_SNAPSHOT_DIRTY: operation changed candidate inputs".into());
-    }
-    Ok(())
+        .is_none()
+    });
+    let hidden = verified_state::first_match(&state.index_flags, |f| {
+        verified_state::hidden_index(f.tag.as_bytes())
+    });
+    verified_state::unchanged_checkout(
+        &state.head,
+        candidate,
+        state.tracked.len(),
+        unregistered,
+        hidden,
+    )
+    .map_err(String::from)
 }
 
 #[cfg(not(verus_keep_ghost))]

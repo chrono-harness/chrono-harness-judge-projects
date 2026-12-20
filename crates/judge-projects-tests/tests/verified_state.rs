@@ -1172,6 +1172,28 @@ fn disposal_preserves_unconsumed_and_incomplete_pairs() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn original_checkout_rejects_untracked_and_hidden_changes() {
+    broadcast use vstd::array::group_array_axioms;
+    let rows = [2u8, 5, 7];
+    let hit = state::first_match(&rows, |n: &u8| -> (yes: bool) ensures yes == (*n > 3), { *n > 3 });
+    proof {
+        assert(rows@[0] == 2 && rows@[1] == 5);
+        if let Some(i) = hit { if i > 1 { assert(rows@[1] <= 3); } }
+    }
+    assert(hit == Some(1usize));
+    let skip = state::hidden_index(&[83u8]);
+    let lower = state::hidden_index(&[97u8, 65]);
+    let ordinary = state::hidden_index(&[72u8]);
+    let empty = state::hidden_index(&[]);
+    assert(skip && lower && !ordinary && !empty);
+    let ok = state::unchanged_checkout("c", "c", 0, None, None);
+    let tracked = state::unchanged_checkout("c", "c", 1, None, None);
+    let untracked = state::unchanged_checkout("c", "c", 0, hit, None);
+    let hidden = state::unchanged_checkout("c", "c", 0, None, hit);
+    assert(ok.is_ok() && tracked.is_err() && untracked.is_err() && hidden.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
 fn missing_registered_report_must_not_fall_back_to_live_input() {
     let missing = state::read_report((), Some(1u8), 40,
         |_reader: (), id: u8| -> (out: Result<u64, u8>) ensures out == Err::<u64, u8>(id), { Err(id) },
