@@ -240,16 +240,19 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64dc7c2a385c8588954869cc40fc89cb4924a418b3de02acc8e81f3c6f0fe037 Use sha2 and hex to encode the digest of the supplied bytes.
 pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 17fa6140815c261093f1fa983a86102b4808c769bdf2d71330a707ee1fa9a42b Canonicalize the serialized value with serde_jcs before hashing.
 pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
     serde_jcs::to_vec(value)
         .map(|bytes| sha256(&bytes))
         .map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e3e172329eb9e866498ff65810d0d0baf760a99efa0e69e9c8e14c64318bccfe Borrow the original UTF-8 bytes for digest_bytes.
 pub fn is_digest(value: &str) -> bool {
     digest_bytes(value.as_bytes())
 }
@@ -397,11 +400,13 @@ pub struct Request {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Request {
+    // verus-boundary 5733caa2d02153bdc49d65aaa22b52709e47e326f88c176c9ad2e98bd34045b2 Send the complete request to Runner for validate-request and close the session.
     pub fn validate_at(&self, root: &Path, runner: &Path) -> Result<(), String> {
         let mut reader = crate::runtime_session::Session::open(root, runner, "judge-evidence-v1")?;
         reader.call::<()>(json!({"operation":"validate-request","request":self}))?;
         reader.close()
     }
+    // verus-boundary 83f5e3c4406b6b67eb91e84c8aca8de625a4c2ca4672b4eee7e60298390bee41 Populate the response envelope from response_identity and the caller status.
     pub fn response(&self, status: Status) -> Response {
         let (protocol, request_id, judge_id) = response_identity(&self.request_id, &self.judge_id);
         Response {

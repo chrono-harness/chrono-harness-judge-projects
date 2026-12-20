@@ -6,6 +6,15 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn session_exit(success: bool, failure: impl FnOnce() -> String)
+    -> (out: Result<(), String>)
+    requires !success ==> failure.requires(()),
+    ensures out.is_ok() == success,
+        out matches Err(reason) ==> failure.ensures((), reason),
+{
+    if success { Ok(()) } else { Err(failure()) }
+}
+
 /// Decode the entire JSON line and propagate the original wire or application error.
 pub fn runner_reply<T, D>(line: &[u8], decode: D) -> (out: Result<T, String>)
     where D: FnOnce(&[u8]) -> Result<Result<T, String>, String>,
@@ -46,6 +55,7 @@ pub(crate) struct Session {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session {
+    // verus-boundary ea9a5d879569cfd4647f44ba0e05b49e750b0feac697a8e500a6eabd30db0cc6 Launch the named Runner capability with piped stdio and the requested working directory.
     pub fn open(root: &Path, program: &Path, name: &'static str) -> Result<Self, String> {
         let mut command = Command::new(program);
         command
@@ -67,6 +77,7 @@ impl Session {
             name,
         })
     }
+    // verus-boundary cd00c021cca84e5ec3414672ef2644a319f5ee987dc1da4ba0c6d0bf0ff971b9 Exchange one JSON line and supply the wire decoder to runner_reply.
     pub fn call<T: DeserializeOwned>(&mut self, command: Value) -> Result<T, String> {
         let stdin = self.input.as_mut().unwrap();
         serde_json::to_writer(&mut *stdin, &command).map_err(|e| e.to_string())?;
@@ -83,23 +94,22 @@ impl Session {
                 .map_err(|e| format!("E_PROTOCOL: {e}"))
         })
     }
+    // verus-boundary aac9870f11769038fc6d0b6556e8be83c1d59acdb28094d1d16d3aa2c3b06969 Pass UTF-8 text to the native decode-json protocol.
     pub fn decode<T: DeserializeOwned>(&mut self, bytes: &[u8]) -> Result<T, String> {
         let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
         self.call(serde_json::json!({"operation":"decode-json","text":text}))
     }
 
+    // verus-boundary aa2547b904274270351d3c236898c210c6b9462898e2df0f4fe39bcd01dbb333 Drop stdin and submit the child wait status to session_exit.
     pub fn close(mut self) -> Result<(), String> {
         drop(self.input.take());
         let status = self.child.wait().map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("{} exited {status}", self.name))
-        }
+        session_exit(status.success(), || format!("{} exited {status}", self.name))
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Session {
+    // verus-boundary cc721c2205a6added19ec0ee5e33a10daa86ecc1104f9127f3f394b43bc918c4 Release stdin and wait for the native child during unwinding.
     fn drop(&mut self) {
         drop(self.input.take());
         let _ = self.child.wait();

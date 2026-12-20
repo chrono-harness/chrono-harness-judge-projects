@@ -74,6 +74,7 @@ pub struct Observed {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary aeeec5ec721400c3a894aa95ae29d8ae286ebf586858bf38664950916f02a361 Serialize observe_method's exact command and pass the Runner reply through unchanged.
 pub fn observe(
     root: &std::path::Path,
     runner: &std::path::Path,

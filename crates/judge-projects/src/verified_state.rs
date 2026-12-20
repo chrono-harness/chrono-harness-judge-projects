@@ -897,6 +897,43 @@ pub open spec fn original_matches(
     }
 }
 
+pub struct StreamIdentity<'a> {
+    pub observed: Option<&'a str>,
+    pub length: u64,
+    pub expected: &'a str,
+    pub expected_length: u64,
+}
+
+pub open spec fn stream_matches(s: StreamIdentity) -> bool {
+    s.observed matches Some(d) && d@ == s.expected@ && s.length == s.expected_length
+}
+
+fn validate_stream(s: StreamIdentity) -> (result: Result<(), &'static str>)
+    ensures result.is_ok() == stream_matches(s),
+        result matches Err(reason) ==> reason@ == if s.observed.is_none() {
+            "operation stream original digest"@
+        } else { "operation original differs from the actual process result"@ },
+{
+    match s.observed {
+        None => Err("operation stream original digest"),
+        Some(digest) => validate_original(digest, s.length, Some((s.expected, s.expected_length))),
+    }
+}
+
+/// Preserve stdout failure priority even when the two originals fail for different reasons.
+pub fn validate_streams(stdout: StreamIdentity, stderr: StreamIdentity) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (stream_matches(stdout) && stream_matches(stderr)),
+        out matches Err(reason) ==> reason@ == if
+            (if stream_matches(stdout) { stderr.observed.is_none() } else { stdout.observed.is_none() })
+        { "operation stream original digest"@ }
+        else { "operation original differs from the actual process result"@ },
+{
+    match validate_stream(stdout) {
+        Err(reason) => Err(reason),
+        Ok(()) => validate_stream(stderr),
+    }
+}
+
 pub fn validate_original(
     digest: &str, length: u64, expected: Option<(&str, u64)>,
 ) -> (out: Result<(), &'static str>)

@@ -110,6 +110,7 @@ pub fn bind_tool_consumers(
 
 /// Compare the original platform declaration and the effective declaration used for the unit plan.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ca15b78eb1143a8a7d856bab1614b703a021aeb2782ec7aec54aa2be6ccaaa29 Supply serde_json object types and equality observations to unit_declarations.
 pub fn check_unit_declarations(
     original: &Value,
     platform: &Value,
@@ -128,6 +129,7 @@ pub fn check_unit_declarations(
 /// A unit and a collector can run in different jobs. Registration checks each
 /// entry against its own declarations and the retained candidate inputs.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d2565443f8d840076d5c963b897fbda5ffbf688709861c9b8c2863befd398cd0 Project the two environment objects into unit_environment.
 pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
     let entry = report["request"]["observations"]["environment"].as_object();
     unit_environment(entry.is_some(), report["environment"].as_object() == entry)

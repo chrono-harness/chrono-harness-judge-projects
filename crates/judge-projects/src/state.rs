@@ -352,29 +352,20 @@ impl Operation {
                 "operation":"directory-evidence","path":self.original.path,"process":receipt.process
             }))?;
             let process = original.record;
-            for (stream, expected_digest, expected_length, length) in [
-                (
-                    "stdout",
-                    &receipt.process.stdout_sha256,
-                    receipt.process.stdout_bytes.len() as u64,
-                    original.stdout_length,
-                ),
-                (
-                    "stderr",
-                    &receipt.process.stderr_sha256,
-                    receipt.process.stderr_bytes.len() as u64,
-                    original.stderr_length,
-                ),
-            ] {
-                let digest = process[format!("{stream}_original")]["sha256"]
-                    .as_str()
-                    .ok_or("operation stream original digest")?;
-                verified_state::validate_original(
-                    digest,
-                    length,
-                    Some((expected_digest, expected_length)),
-                )?;
-            }
+            verified_state::validate_streams(
+                verified_state::StreamIdentity {
+                    observed: process["stdout_original"]["sha256"].as_str(),
+                    length: original.stdout_length,
+                    expected: &receipt.process.stdout_sha256,
+                    expected_length: receipt.process.stdout_bytes.len() as u64,
+                },
+                verified_state::StreamIdentity {
+                    observed: process["stderr_original"]["sha256"].as_str(),
+                    length: original.stderr_length,
+                    expected: &receipt.process.stderr_sha256,
+                    expected_length: receipt.process.stderr_bytes.len() as u64,
+                },
+            )?;
             Some(process)
         } else {
             None

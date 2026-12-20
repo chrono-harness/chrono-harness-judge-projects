@@ -348,9 +348,11 @@ pub struct CollectedCompletion {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Results {
+    // verus-boundary 6e62b281c6372da7f51203bf4387988fe3e246ad02b358179cc85b1bcc97493b Pass the decoded operation rows to has_execution_error.
     pub fn has_errors(&self) -> bool {
         verified_state::has_execution_error(&self.executed)
     }
+    // verus-boundary 35e2edddf988c8b49ce40bdfaede216370a2116bdac476ac9ef32e5b99fbfb39 Project the decoded report into report_passed without filtering any rows.
     pub fn passed(&self) -> bool {
         evidence_query::report_passed(
             &self.executed,

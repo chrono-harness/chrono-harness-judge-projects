@@ -26,6 +26,7 @@ pub struct Receipt {
 
 #[cfg(not(verus_keep_ghost))]
 impl Receipt {
+    // verus-boundary cd8078280f833ed32e3bd0b7b90d47352297a053f93e4201c3581b359d26d800 Encode the operation, method and observed compiler outputs in the Runner receipt format.
     pub fn observe(
         plan: &Execution,
         op: &Operation,
@@ -45,6 +46,7 @@ impl Receipt {
         receipt.digest = receipt.identity()?;
         Ok(receipt)
     }
+    // verus-boundary 4a02c0092878de541336ff5f95cf9301607a5eda2273e863dc9c79733098ab7e Serialize the receipt without its own digest for canonical JSON hashing.
     fn identity(&self) -> Result<String, String> {
         let mut v = serde_json::to_value(self).map_err(|e| e.to_string())?;
         v.as_object_mut().unwrap().remove("digest");

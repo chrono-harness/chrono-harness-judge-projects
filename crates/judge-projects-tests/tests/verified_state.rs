@@ -416,7 +416,37 @@ fn native_git_reader_preserves_original_identity_and_session_outcomes() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn both_streams_must_match_and_stdout_has_priority() {
+    use state::{StreamIdentity, validate_streams};
+    let out = StreamIdentity { observed: Some("out"), length: 1, expected: "out", expected_length: 1 };
+    let err = StreamIdentity { observed: Some("err"), length: 2, expected: "err", expected_length: 2 };
+    let ok = validate_streams(out, err);
+    assert(ok.is_ok());
+    let short = validate_streams(
+        StreamIdentity { observed: Some("out"), length: 1, expected: "out", expected_length: 1 },
+        StreamIdentity { observed: Some("err"), length: 1, expected: "err", expected_length: 2 },
+    );
+    assert(short.is_err());
+    let absent = validate_streams(
+        StreamIdentity { observed: None, length: 1, expected: "out", expected_length: 1 },
+        StreamIdentity { observed: Some("err"), length: 2, expected: "err", expected_length: 2 },
+    );
+    assert(absent matches Err(reason) && reason@ == "operation stream original digest"@);
+    let both = validate_streams(
+        StreamIdentity { observed: Some("err"), length: 1, expected: "out", expected_length: 1 },
+        StreamIdentity { observed: None, length: 2, expected: "err", expected_length: 2 },
+    );
+    assert(both matches Err(reason) && reason@ == "operation original differs from the actual process result"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn framed_runtime_receipts_preserve_wire_and_application_errors() {
+    let failed = state::runtime_session::session_exit(false, || -> (s: String)
+        ensures s@ == "runner exit 2"@, { "runner exit 2".to_string() });
+    assert(failed matches Err(reason) && reason@ == "runner exit 2"@);
+    let done = state::runtime_session::session_exit(true, || -> (s: String)
+        requires false, { String::new() });
+    assert(done.is_ok());
     broadcast use vstd::array::group_array_axioms;
     let decoder = |_v: &[u8]| -> (r: Result<Result<u8, String>, String>) requires false, { Ok(Ok(0)) };
     let short = state::runtime_session::runner_reply(&[65u8], decoder);

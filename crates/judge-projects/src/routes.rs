@@ -241,6 +241,7 @@ pub(super) struct Dispatch {
 
 #[cfg(not(verus_keep_ghost))]
 impl Dispatch {
+    // verus-boundary 451fdf3756992ce5cd0fc4ed5ebc1528589bd6ededb4a8ca33b81944c32949c9 Forward the decoded index list and operation count to admit_dispatch_order.
     fn admit(&self, count: usize) -> Result<(), String> {
         crate::verified_state::admit_dispatch_order(&self.order, count).map_err(String::from)
     }
@@ -313,6 +314,7 @@ impl<'a> Routes<'a> {
         )
     }
 
+    // verus-boundary 0dec10f6a43dbf27898ca0d64210222f0a85b9de0749a95948685ee4ea3272bb Read the executable digest for route_image and encode its command fields.
     pub(super) fn bound(
         root: &'a Path,
         runner: PathBuf,
@@ -335,6 +337,7 @@ impl<'a> Routes<'a> {
         })
     }
 
+    // verus-boundary a923e5ef068f1d8c0080b6bd55f4d2ae6f72a91721f8f80daeae94e9b79906f9 Borrow the native executable path for launching Runner.
     pub fn runner(&self) -> &Path {
         &self.runner
     }
@@ -362,10 +365,12 @@ impl<'a> Routes<'a> {
             }
         }
     }
+    // verus-boundary 8c8cd95f1ace582f841d08ba91600da9f1f0c9484687273f6ca7643fbbf76661 Forward the check-plan-v1 reply field and plan identifier to route_identity.
     pub fn check(&self, plan: &Execution) -> Result<(), String> {
         let reply = self.query("check-plan-v1", plan)?;
         route_identity(reply["plan"].as_str(), &plan.identity).map_err(String::from)
     }
+    // verus-boundary 512a88f2284d5de2d0319377598202e94596d528bda6b911bc9d79e9970c30c2 Decode the dispatch-plan-v1 reply and forward its identity and order to route_identity and admit_dispatch_order.
     pub(super) fn dispatch(&self, plan: &Execution) -> Result<Dispatch, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
