@@ -1175,10 +1175,17 @@ fn disposal_preserves_unconsumed_and_incomplete_pairs() {
 fn original_checkout_rejects_untracked_and_hidden_changes() {
     broadcast use vstd::array::group_array_axioms;
     let rows = [2u8, 5, 7];
-    let hit = state::first_match(&rows, |n: &u8| -> (yes: bool) ensures yes == (*n > 3), { *n > 3 });
+    let exceeds = |n: &u8| -> (yes: bool) ensures yes == (*n > 3), { *n > 3 };
+    let slice: &[u8] = &rows;
+    let hit = state::first_match(slice, exceeds);
     proof {
-        assert(rows@[0] == 2 && rows@[1] == 5);
-        if let Some(i) = hit { if i > 1 { assert(rows@[1] <= 3); } }
+        assert(slice@[0] == 2 && slice@[1] == 5);
+        if let Some(i) = hit {
+            if i > 1 { assert(exceeds.ensures((&slice[1],), false)); }
+            if i == 0 { assert(exceeds.ensures((&slice[0],), true)); }
+        } else {
+            assert(exceeds.ensures((&slice[1],), false));
+        }
     }
     assert(hit == Some(1usize));
     let skip = state::hidden_index(&[83u8]);
