@@ -9,9 +9,9 @@ use vstd::prelude::*;
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 #[cfg(not(verus_keep_ghost))]
-use verified_state::{
-    branch, first_match, process_observation, process_record, require_all, try_steps,
-};
+use pair_checks::{branch, first_match, process_observation, require_all, try_steps};
+#[cfg(not(verus_keep_ghost))]
+use verified_state::process_record;
 
 verus! {
 pub fn runner_paths(resolved_entry:bool, executable_entry:bool, invocation_executable:bool,
@@ -778,20 +778,20 @@ fn pairs(root: &Path, r: &Registry, affected: &BTreeSet<String>) -> Result<(), S
     )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4aa53b57f500073444840313be9670765da6e1709324e50439fd5d39db1235c0 Supply Git checkout rows and artifact bytes to first_match, hidden_index and unchanged_checkout.
+// verus-boundary 79ba19a03c6c33eb2f0b6b5637824d47c1b43b218b2ed08869ce04e7a70caba1 Supply Git checkout rows and artifact bytes to first_match, hidden_index and unchanged_checkout.
 fn snapshot_with_reader(
     candidate: &str,
     artifacts: &[String],
     reader: &mut git_reader::Reader,
 ) -> Result<(), String> {
     let state = reader.checkout(artifacts)?;
-    let unregistered = verified_state::first_match(&state.untracked, |p| {
-        verified_state::first_match(artifacts, |a| {
+    let unregistered = pair_checks::first_match(&state.untracked, |p| {
+        pair_checks::first_match(artifacts, |a| {
             pair_checks::artifact_matches(p.as_bytes(), a.as_bytes())
         })
         .is_none()
     });
-    let hidden = verified_state::first_match(&state.index_flags, |f| {
+    let hidden = pair_checks::first_match(&state.index_flags, |f| {
         verified_state::hidden_index(f.tag.as_bytes())
     });
     verified_state::unchanged_checkout(

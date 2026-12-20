@@ -309,7 +309,7 @@ pub struct Routes<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Routes<'a> {
-    // verus-boundary 8e9b7c646f8eaebf30040529f6c8fad95561155f64a8e0831c7d8305a934bddb Read registry JSON and PATH, resolve the route_program selection and pass the pinned image to bound.
+    // verus-boundary e8712e1a8a6a7bed9d8c4337a9b69e3b45affa4650c1baee39b72d53da060693 Read registry JSON and PATH, resolve the route_program selection and pass the pinned image to bound.
     pub fn new(root: &'a Path, registry: &Registry, environment: &Value) -> Result<Self, String> {
         let name = "chrono-judge-routes";
         let tools = registry.config()["tools"]
@@ -318,8 +318,8 @@ impl<'a> Routes<'a> {
         let judges = registry.judges()["judges"]
             .as_array()
             .ok_or("missing registered judges")?;
-        let tool = crate::verified_state::first_match(tools, |row| row["id"] == name);
-        let judge = crate::verified_state::first_match(judges, |row| row["id"] == "routes");
+        let tool = crate::pair_checks::first_match(tools, |row| row["id"] == name);
+        let judge = crate::pair_checks::first_match(judges, |row| row["id"] == "routes");
         let (program, expected) = route_program(
             tool.map(|i| tools[i]["program"].as_str()),
             judge.map(|i| {

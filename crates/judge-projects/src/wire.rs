@@ -444,7 +444,7 @@ impl Request {
 
 /// Resolve the invocation name before the native process service is available.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2a92a8fe3a9a653078acc1bf718d9bbe4578acea1c8cf0339511b8c5832721fc Supply Unix PATH entries, the native file predicate and explicit path to lookup_program and first_match.
+// verus-boundary edde646c1291bc1edea8850f3e0cb094cbfa955b2249b202da3811c9fac48283 Supply Unix PATH entries, the native file predicate and explicit path to lookup_program and first_match.
 pub(crate) fn resolve_program(
     root: &Path,
     program: &str,
@@ -452,22 +452,23 @@ pub(crate) fn resolve_program(
 ) -> Result<PathBuf, String> {
     let root = std::path::absolute(root).map_err(|error| error.to_string())?;
     let path = Path::new(program);
-    let candidate = lookup_program(
-        path.is_absolute(),
-        program.contains('/'),
-        || Some(root.join(path)).filter(|p| p.is_file()),
-        || -> Result<_, String> {
-            let search = search
-                .map(std::ffi::OsString::from)
-                .or_else(|| std::env::var_os("PATH"))
-                .ok_or("PATH is missing")?;
-            let dirs: Vec<_> = std::env::split_paths(&search).collect();
-            Ok(crate::verified_state::first_match(&dirs, |dir| {
-                root.join(dir).join(program).is_file()
-            })
-            .map(|i| root.join(&dirs[i]).join(program)))
-        },
-    )?;
+    let candidate =
+        lookup_program(
+            path.is_absolute(),
+            program.contains('/'),
+            || Some(root.join(path)).filter(|p| p.is_file()),
+            || -> Result<_, String> {
+                let search = search
+                    .map(std::ffi::OsString::from)
+                    .or_else(|| std::env::var_os("PATH"))
+                    .ok_or("PATH is missing")?;
+                let dirs: Vec<_> = std::env::split_paths(&search).collect();
+                Ok(crate::pair_checks::first_match(&dirs, |dir| {
+                    root.join(dir).join(program).is_file()
+                })
+                .map(|i| root.join(&dirs[i]).join(program)))
+            },
+        )?;
     candidate.ok_or_else(|| format!("executable not found: {program}"))
 }
 

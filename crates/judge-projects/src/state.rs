@@ -122,12 +122,12 @@ pub(crate) fn address(plan: &Execution) -> Result<&str, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary bdde940153d8c777b72a7fc723b6d473fcbf18703a5e06e4ef3deec8b15bea10 Ask Runner about process completion through process_observation using the recorded exit, signal and join fields.
+// verus-boundary e66c7dd1822a252465f144c47f3d330cda033f44d7853e7ebac34c822747465b Ask Runner about process completion through process_observation using the recorded exit, signal and join fields.
 fn observation<'a>(
     original: &Original,
     row: &'a OperationResult,
 ) -> Result<OperationObservation<'a>, String> {
-    let terminal = verified_state::process_observation(row.receipt.as_ref(), |receipt| {
+    let terminal = crate::pair_checks::process_observation(row.receipt.as_ref(), |receipt| {
         original.session.borrow_mut().call(json!({
             "operation":"process-completion","exit_code":receipt.process.exit_code,
             "signal":receipt.process.exit_signal,"owned_work_joined":receipt.process.owned_work_joined,
@@ -140,14 +140,14 @@ fn observation<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 26e9be25929ec5aa205d138f76831743334eecf68cc4234ef3212cc5022a9baf Serialize the operation row with process_record and the verified operation_state.
+// verus-boundary f09d5c7a323b566c39282514793f8652fbaa60d622ff2212e91b15a6a9140f6e Serialize the operation row with process_record and the verified operation_state.
 fn encoded(
     original: &Original,
     row: &OperationResult,
     retained_process: Option<Value>,
 ) -> Result<Value, String> {
     let mut value = serde_json::to_value(row).map_err(|e| e.to_string())?;
-    verified_state::process_observation(row.receipt.as_ref(), |receipt| {
+    crate::pair_checks::process_observation(row.receipt.as_ref(), |receipt| {
         value["receipt"]["process"] = verified_state::process_record(retained_process, || {
             original
                 .session
@@ -190,7 +190,7 @@ impl Run {
         })
     }
 
-    // verus-boundary 18e66b13ec5710c45a49c6f3a3fe5687f561c5edef825a501172dc5191f62f04 Submit Runner originals in try_steps order, preserve retained paths with process_record, and emit the all_terminal result.
+    // verus-boundary 6e13eab411374b1ed58aff2236601ed32c3db0fef0ed188e11835d9ae2a57ea4 Submit Runner originals in try_steps order, preserve retained paths with process_record, and emit the all_terminal result.
     pub(crate) fn finish(self, results: &mut Results) -> Result<(), String> {
         let rows: Vec<_> = results
             .executed
@@ -198,7 +198,7 @@ impl Run {
             .chain(&mut results.blocked)
             .collect();
         let count = rows.len();
-        let (_, originals, inputs) = verified_state::try_steps(
+        let (_, originals, inputs) = crate::pair_checks::try_steps(
             (rows, Vec::new(), Vec::new()),
             count,
             |(mut rows, mut originals, mut inputs), index| -> Result<_, String> {
@@ -209,7 +209,7 @@ impl Run {
                         &encoded(&self.original, row, None)?,
                     )
                 })?;
-                verified_state::process_observation(row.original.as_ref(), |existing| {
+                crate::pair_checks::process_observation(row.original.as_ref(), |existing| {
                     inputs.push(
                         existing["path"]
                             .as_str()
@@ -257,7 +257,7 @@ pub(crate) struct Operation {
 
 #[cfg(not(verus_keep_ghost))]
 impl Operation {
-    // verus-boundary f107779858b388236000eabf311d5cb55c1f564947ba1af70e0f2599e464b94f Feed compiler path observations to managed_output, compiler_member and owned_compiler_output before acquiring the Runner lease.
+    // verus-boundary 1c917c398926b7537fa4848471a9f5750709260a2e71425a632d44d3e22b041a Feed compiler path observations to managed_output, compiler_member and owned_compiler_output before acquiring the Runner lease.
     pub(crate) fn begin(
         plan: &Execution,
         index: usize,
@@ -276,12 +276,12 @@ impl Operation {
             output.is_some_and(|o| std::path::Path::new(o).starts_with(run)),
         );
         let compiler_output =
-            verified_state::process_observation(owned, |output| -> Result<_, String> {
+            crate::pair_checks::process_observation(owned, |output| -> Result<_, String> {
                 let stem = format!("{run}/{}.", op.method.operation);
                 let owned_name = output
                     .strip_prefix(&stem)
                     .is_some_and(|suffix| compiler_member(&op.method.argv[0], suffix));
-                verified_state::require_all(
+                crate::pair_checks::require_all(
                     &[owned_compiler_output(
                         owned_name,
                         !op.method.operation.contains('/'),
@@ -358,10 +358,10 @@ impl Operation {
         })
     }
 
-    // verus-boundary e6c7d756c19212123e2f556a74da3b5b7abea0aa333769f96e6facfa40913ac6 Request directory-evidence via process_observation, forward both original streams to validate_streams and write the encoded result.
+    // verus-boundary 9d9d046ccd677998bba919fbd50441bb4144d17dde065336057494aac4bf2c1e Request directory-evidence via process_observation, forward both original streams to validate_streams and write the encoded result.
     pub(crate) fn write_result(&self, row: &OperationResult) -> Result<Value, String> {
         let retained_process =
-            verified_state::process_observation(row.receipt.as_ref(), |receipt| {
+            crate::pair_checks::process_observation(row.receipt.as_ref(), |receipt| {
                 #[derive(serde::Deserialize)]
                 struct Evidence {
                     record: Value,

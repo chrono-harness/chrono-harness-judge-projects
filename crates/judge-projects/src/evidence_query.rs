@@ -14,7 +14,7 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_state::{branch, first_match, process_observation, require_all, try_steps};
+use crate::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
 
 verus! {
 pub fn projected_job<'a>(source: Option<&'a str>, destination: Option<&'a str>)
@@ -281,7 +281,7 @@ pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
 
 /// Keep the serde_json map's own order, including when a report has other fields.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5a10922338d745c1a99892d13e23b8a77f16e207ba944f057fb839e8c8336fe1 Expose the serde_json sections selected by receipt_section to try_steps in original map and array order.
+// verus-boundary 90f44016845d07493c728e0ac0ab2dca2d8cfdcd4ab2a4d09ddabaaaf7e834a3 Expose the serde_json sections selected by receipt_section to try_steps in original map and array order.
 fn map_receipts(
     result: &mut Value,
     transform: impl FnMut(&mut Value) -> Result<(), String>,
@@ -294,13 +294,13 @@ fn map_receipts(
         .filter_map(|(_, rows)| rows.as_array_mut())
         .collect();
     let count = sections.len();
-    crate::verified_state::try_steps(
+    crate::pair_checks::try_steps(
         (sections, transform),
         count,
         |(mut sections, transform), group| {
             let rows = &mut sections[group];
             let count = rows.len();
-            let (_, transform) = crate::verified_state::try_steps(
+            let (_, transform) = crate::pair_checks::try_steps(
                 (rows, transform),
                 count,
                 |(rows, mut transform), i| {
@@ -332,7 +332,7 @@ pub fn pack_results_with(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 95bf5a542d944eb0d2d6fe65862f6477589d224d6fe7a09d2937050b5223a54c Forward compact-process calls over the Runner session acquired by ensure_session.
+// verus-boundary ff19c9af7eb0ba21cc4d1308be93abcf07a5a8b3781b00ee6aee31764920cc83 Forward compact-process calls over the Runner session acquired by ensure_session.
 pub(crate) fn pack_results(root: &Path, runner: &Path, results: &Results) -> Result<Value, String> {
     let mut session = None;
     let value = pack_results_with(results, |process| {
@@ -342,7 +342,7 @@ pub(crate) fn pack_results(root: &Path, runner: &Path, results: &Results) -> Res
         let client = session.as_mut().expect("session was opened");
         client.call(json!({"operation":"compact-process","process":process}))
     })?;
-    crate::verified_state::process_observation(session, crate::runtime_session::Session::close)?;
+    crate::pair_checks::process_observation(session, crate::runtime_session::Session::close)?;
     Ok(value)
 }
 
@@ -362,7 +362,7 @@ pub fn restore_results_with(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2f7d70ce735c39d777f6230f027b2c6f16118493d61df10f3a3c14c76c804d7e Decode the report, supply the Runner expand-record session and encode the verified report_passed result.
+// verus-boundary f593125400fad2e1aa5c8bc900940f35d826b8e7fd47cf12d1ec2f3be478ff2e Decode the report, supply the Runner expand-record session and encode the verified report_passed result.
 pub fn read_results(input: impl Read) -> Result<Value, String> {
     let value = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let mut session = None;
@@ -378,7 +378,7 @@ pub fn read_results(input: impl Read) -> Result<Value, String> {
         let client = session.as_mut().expect("session was opened");
         client.call(json!({"operation":"expand-record","record":record}))
     })?;
-    crate::verified_state::process_observation(session, crate::runtime_session::Session::close)?;
+    crate::pair_checks::process_observation(session, crate::runtime_session::Session::close)?;
     Ok(json!({"passed":results.passed(),"results":results}))
 }
 

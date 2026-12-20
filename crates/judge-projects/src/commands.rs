@@ -62,7 +62,7 @@ pub struct Spec {
 pub(crate) type Streams = (i32, Vec<u8>, Vec<u8>);
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary aa24445e4f9e294379b581773eb8aa9cac3a19a0e18e17cf0240cc6da4212560 Write the Runner request, join the writer and native child, and decode the response with exchange_result, first_match and stream_boundary.
+// verus-boundary ed807ce1611f1bbb53ae0628d9e596ce220606664852b22849411133635b9214 Write the Runner request, join the writer and native child, and decode the response with exchange_result, first_match and stream_boundary.
 pub(crate) fn invoke(
     root: &Path,
     runner: &Path,
@@ -71,7 +71,7 @@ pub(crate) fn invoke(
     input: &[u8],
 ) -> Result<Streams, String> {
     let mut request = serde_json::to_value(spec).map_err(|e| e.to_string())?;
-    crate::verified_state::process_observation(digest, |digest| {
+    crate::pair_checks::process_observation(digest, |digest| {
         request["expected_sha256"] = json!(digest);
         Ok::<(), String>(())
     })?;
@@ -102,7 +102,7 @@ pub(crate) fn invoke(
         written.unwrap_or_else(|_| Err("runner input writer panicked".into())),
         || String::from_utf8_lossy(&reply.stderr).trim_end().into(),
     )?;
-    let end = crate::verified_state::first_match(&reply.stdout, |b| *b == b'\n')
+    let end = crate::pair_checks::first_match(&reply.stdout, |b| *b == b'\n')
         .ok_or("runner response header missing")?;
     #[derive(Deserialize)]
     struct Lengths {

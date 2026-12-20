@@ -72,8 +72,6 @@ use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 #[cfg(verus_keep_ghost)]
 pub use self::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
-#[cfg(not(verus_keep_ghost))]
-pub use crate::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
 
 verus! {
 
