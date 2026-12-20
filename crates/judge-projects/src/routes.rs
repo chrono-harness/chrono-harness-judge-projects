@@ -12,6 +12,26 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+pub(crate) fn route_identity(actual: Option<&str>, plan: &str) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (actual matches Some(id) && id@ == plan@),
+        out matches Err(e) ==> e@ == "E_PLAN_IDENTITY: routes response differs"@,
+{
+    match actual {
+        Some(id) if id == plan => Ok(()),
+        _ => Err("E_PLAN_IDENTITY: routes response differs"),
+    }
+}
+
+pub(crate) fn route_image(expected: Option<&str>, observed: &str) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (expected.is_none() || (expected matches Some(id) && id@ == observed@)),
+        out matches Err(e) ==> e@ == "E_TOOL_BINDING: routes executable differs"@,
+{
+    match expected {
+        Some(id) if id != observed => Err("E_TOOL_BINDING: routes executable differs"),
+        _ => Ok(()),
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq))]
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct Claims {
@@ -303,9 +323,7 @@ impl<'a> Routes<'a> {
         output_limit_bytes: usize,
     ) -> Result<Self, String> {
         let observed = file_identity(path)?.0;
-        if expected.is_some_and(|digest| digest != observed) {
-            return Err("E_TOOL_BINDING: routes executable differs".into());
-        }
+        route_image(expected, &observed)?;
         Ok(Self {
             root,
             runner,
@@ -346,10 +364,7 @@ impl<'a> Routes<'a> {
     }
     pub fn check(&self, plan: &Execution) -> Result<(), String> {
         let reply = self.query("check-plan-v1", plan)?;
-        if reply["plan"] != plan.identity {
-            return Err("E_PLAN_IDENTITY: routes response differs".into());
-        }
-        Ok(())
+        route_identity(reply["plan"].as_str(), &plan.identity).map_err(String::from)
     }
     pub(super) fn dispatch(&self, plan: &Execution) -> Result<Dispatch, String> {
         #[derive(Deserialize)]
@@ -360,9 +375,7 @@ impl<'a> Routes<'a> {
         }
         let reply: Reply = serde_json::from_value(self.query("dispatch-plan-v1", plan)?)
             .map_err(|e| e.to_string())?;
-        if reply.plan != plan.identity {
-            return Err("E_PLAN_IDENTITY: routes response differs".into());
-        }
+        route_identity(Some(&reply.plan), &plan.identity)?;
         reply.dispatch.admit(plan.operations.len())?;
         Ok(reply.dispatch)
     }

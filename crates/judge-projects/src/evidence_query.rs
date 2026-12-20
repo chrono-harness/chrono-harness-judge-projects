@@ -14,6 +14,38 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn unit_declarations(
+    platform_object: bool, platform_equal: bool, route_object: bool, route_equal: bool,
+) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (platform_object && platform_equal && route_object && route_equal),
+        out matches Err(message) ==> message@ == if platform_object && platform_equal {
+            "E_COLLECTION_INPUT: original route unit declaration differs"@
+        } else { "E_COLLECTION_INPUT: original platform unit declaration differs"@ },
+{
+    if !platform_object || !platform_equal {
+        return Err("E_COLLECTION_INPUT: original platform unit declaration differs");
+    }
+    if !route_object || !route_equal {
+        return Err("E_COLLECTION_INPUT: original route unit declaration differs");
+    }
+    Ok(())
+}
+
+pub(crate) fn unit_environment(present: bool, same: bool) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (present && same),
+        out matches Err(message) ==> message@ == if present {
+            "E_COLLECTION_INPUT: report environment differs from original unit entry"@
+        } else { "E_COLLECTION_INPUT: original unit environment missing"@ },
+{
+    if !present {
+        return Err("E_COLLECTION_INPUT: original unit environment missing");
+    }
+    if !same {
+        return Err("E_COLLECTION_INPUT: report environment differs from original unit entry");
+    }
+    Ok(())
+}
+
 /// A projection carries a unit job and its collecting job in that order.
 pub fn jobs_match(unit: Option<&str>, collector: Option<&str>, source: &str, destination: &str) -> (ok: bool)
     ensures ok == ((unit matches Some(u) && u@ == source@)
@@ -84,28 +116,22 @@ pub fn check_unit_declarations(
     planned: &Value,
     collected: &Value,
 ) -> Result<(), String> {
-    if !original.is_object() || original != platform {
-        return Err("E_COLLECTION_INPUT: original platform unit declaration differs".into());
-    }
-    if !planned.is_object() || planned != collected {
-        return Err("E_COLLECTION_INPUT: original route unit declaration differs".into());
-    }
-    Ok(())
+    unit_declarations(
+        original.is_object(),
+        original == platform,
+        planned.is_object(),
+        planned == collected,
+    )
+    .map_err(String::from)
 }
 
 /// A unit and a collector can run in different jobs. Registration checks each
 /// entry against its own declarations and the retained candidate inputs.
 #[cfg(not(verus_keep_ghost))]
 pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
-    let entry = report["request"]["observations"]["environment"]
-        .as_object()
-        .ok_or("E_COLLECTION_INPUT: original unit environment missing")?;
-    if report["environment"].as_object() != Some(entry) {
-        return Err(
-            "E_COLLECTION_INPUT: report environment differs from original unit entry".into(),
-        );
-    }
-    Ok(())
+    let entry = report["request"]["observations"]["environment"].as_object();
+    unit_environment(entry.is_some(), report["environment"].as_object() == entry)
+        .map_err(String::from)
 }
 
 /// Convert only the receipts in operation results. Other report and receipt fields are preserved.

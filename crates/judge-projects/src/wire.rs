@@ -11,6 +11,29 @@ use super::pair_checks;
 use crate::pair_checks;
 
 verus! {
+pub open spec fn hex_byte(c: u8) -> bool {
+    (48 <= c <= 57) || (97 <= c <= 102)
+}
+
+pub fn digest_bytes(bytes: &[u8]) -> (valid: bool)
+    ensures valid == (bytes.len() == 64 && forall|i: int| 0 <= i < bytes.len()
+        ==> hex_byte(#[trigger] bytes@[i])),
+{
+    if bytes.len() != 64 { return false; }
+    let mut i = 0;
+    while i < bytes.len()
+        invariant bytes.len() == 64, i <= bytes.len(),
+            forall|j: int| 0 <= j < i ==> hex_byte(#[trigger] bytes@[j]),
+        decreases bytes.len() - i,
+    {
+        let c = bytes[i];
+        if !(b'0' <= c && c <= b'9' || b'a' <= c && c <= b'f') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord))]
 #[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
@@ -228,10 +251,7 @@ pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn is_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    digest_bytes(value.as_bytes())
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]

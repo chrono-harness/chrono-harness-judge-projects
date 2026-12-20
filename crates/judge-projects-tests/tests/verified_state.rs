@@ -37,6 +37,19 @@ mod judge_response;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
+    use state::operation_claims::{route_identity, route_image};
+    let absent = route_identity(None, "unit");
+    let wrong = route_identity(Some("other"), "unit");
+    let exact = route_identity(Some("unit"), "unit");
+    let unpinned = route_image(None, "image");
+    let stale = route_image(Some("old"), "image");
+    let current = route_image(Some("image"), "image");
+    assert(absent.is_err() && wrong.is_err() && exact.is_ok());
+    assert(unpinned.is_ok() && stale.is_err() && current.is_ok());
+}
+
+#[cfg(verus_keep_ghost)]
 fn usage_language_examples() {
     let zh = state::entrypoint::chinese_usage("zh_CN");
     let tag = state::entrypoint::chinese_usage("zh-CN");

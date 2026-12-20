@@ -7,6 +7,19 @@ use serde_json::json;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn digest_identity_is_exact_lowercase_ascii() {
+    use chrono_judge_projects::wire::is_digest;
+    assert!(is_digest(&"0123456789abcdef".repeat(4)));
+    assert!(!is_digest(&"0".repeat(63)));
+    assert!(!is_digest(&"0".repeat(65)));
+    for ch in ["A", "g", "/", ":", " ", "\n"] {
+        assert!(!is_digest(&format!("{}{ch}", "0".repeat(63))));
+    }
+    assert!(!is_digest(&format!("{}\u{e9}", "0".repeat(62))));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn result_queries_keep_the_native_wire_shape_and_outcome() {
     let mut raw = json!({"plan":"p", "tests":{"test:t":"passed"}, "selected":["test:t"],
         "executed":[{"operation":"run","status":"passed","original":{"path":"receipt"}}],
@@ -461,6 +474,14 @@ fn retained_unit_declarations_bind_the_platform_and_effective_plan() {
     assert!(check_unit_declarations(&platform, &platform, &effective, &stale).is_err());
     assert!(check_unit_declarations(&json!(null), &json!(null), &effective, &effective).is_err());
     assert!(check_unit_declarations(&platform, &platform, &json!(null), &json!(null)).is_err());
+    assert_eq!(
+        check_unit_declarations(&stale, &platform, &stale, &effective).unwrap_err(),
+        "E_COLLECTION_INPUT: original platform unit declaration differs"
+    );
+    assert_eq!(
+        check_unit_declarations(&platform, &platform, &json!([]), &json!([])).unwrap_err(),
+        "E_COLLECTION_INPUT: original route unit declaration differs"
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]

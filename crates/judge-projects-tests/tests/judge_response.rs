@@ -250,5 +250,18 @@ fn collected_report_binds_environment_to_the_unit_that_ran() {
     report["environment"] = unit;
     report["request"]["observations"]["environment"]["inherited"]["FIXED"] = json!("changed");
     assert!(validate_unit_environment(&report).is_err());
-    assert!(validate_unit_environment(&json!({})).is_err());
+    assert_eq!(
+        validate_unit_environment(&json!({})).unwrap_err(),
+        "E_COLLECTION_INPUT: original unit environment missing"
+    );
+    report["environment"] = json!(null);
+    assert_eq!(
+        validate_unit_environment(&report).unwrap_err(),
+        "E_COLLECTION_INPUT: report environment differs from original unit entry"
+    );
+    report["request"]["observations"]["environment"] = json!(null);
+    assert_eq!(
+        validate_unit_environment(&report).unwrap_err(),
+        "E_COLLECTION_INPUT: original unit environment missing"
+    );
 }
