@@ -6,6 +6,61 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn project_documents(effective: bool, judges: bool, projects: bool)
+    -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (effective && judges && projects),
+        out matches Err(e) ==> e@ == if !effective {
+            "E_PROTOCOL: registration project view missing effective projects"@
+        } else if !judges { "E_PROTOCOL: registration project view missing judges"@ }
+        else { "E_PROTOCOL: registration project view missing projects"@ },
+{
+    if !effective { return Err("E_PROTOCOL: registration project view missing effective projects"); }
+    if !judges { return Err("E_PROTOCOL: registration project view missing judges"); }
+    if !projects { return Err("E_PROTOCOL: registration project view missing projects"); }
+    Ok(())
+}
+
+pub(crate) fn native_identity(id: Option<&str>, expected: &str, commits: bool)
+    -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (commits && (id matches Some(actual) && actual@ == expected@)),
+        out matches Err(e) ==> e@ ==
+            "E_COLLECTION_INPUT: native registration result has a different request or range"@,
+{
+    match id {
+        Some(actual) if actual == expected && commits => Ok(()),
+        _ => Err("E_COLLECTION_INPUT: native registration result has a different request or range"),
+    }
+}
+
+pub(crate) fn native_inputs(same: bool, impact_object: bool) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (same && impact_object),
+        out matches Err(e) ==> e@ == if same { "E_COLLECTION_INPUT: native Filemap view missing"@ }
+            else { "E_COLLECTION_INPUT: original native effective inputs differ"@ },
+{
+    if !same { return Err("E_COLLECTION_INPUT: original native effective inputs differ"); }
+    if !impact_object { return Err("E_COLLECTION_INPUT: native Filemap view missing"); }
+    Ok(())
+}
+
+pub(crate) fn registry_ack(null: bool) -> (result: Result<(), &'static str>)
+    ensures result.is_ok() == null,
+        result matches Err(e) ==> e@ == "E_PROTOCOL: invalid project registry response"@,
+{
+    if null { Ok(()) } else { Err("E_PROTOCOL: invalid project registry response") }
+}
+
+pub(crate) fn registration_tool<'a>(present: bool, program: Option<&'a str>, fallback: &'a str)
+    -> (out: Result<&'a str, &'static str>)
+    ensures !present ==> out == Ok::<&str, &str>(fallback),
+        present ==> match program {
+            Some(p) => out == Ok::<&str, &str>(p),
+            None => out matches Err(e) && e@ == "missing registration tool program"@,
+        },
+{
+    if !present { return Ok(fallback); }
+    match program { Some(p) => Ok(p), None => Err("missing registration tool program") }
+}
+
 /// Check the response identity, record its Git observation, then consume its registration data.
 pub fn admit_project_view<R, T, O, D>(
     reply: R, request_matches: bool, commits_match: bool, observe: O, consume: D,
@@ -88,12 +143,11 @@ fn installed(root: &Path, config: &Value) -> Result<PathBuf, String> {
         .into_iter()
         .flatten()
         .find(|t| t["id"] == NAME);
-    let program = match tool {
-        Some(tool) => tool["program"]
-            .as_str()
-            .ok_or("missing registration tool program")?,
-        None => NAME,
-    };
+    let program = registration_tool(
+        tool.is_some(),
+        tool.and_then(|row| row["program"].as_str()),
+        NAME,
+    )?;
     crate::wire::resolve_program(root, program, None)
 }
 
@@ -169,18 +223,18 @@ pub(super) fn host_config(root: &Path) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 697e1fd07598c1a32445dc40553d1b8caa11038128b931af8bb25af68708d673 Forward the checked registry to check-project-registry-v1 and pass its JSON reply to registry_ack.
 pub(super) fn standalone(root: &Path, registry: &Value) -> Result<(), String> {
     let config = host_config(root)?;
     let program = installed(root, &config)?;
-    if !query(root, &program, "check-project-registry-v1", registry)?.is_null() {
-        return Err("E_PROTOCOL: invalid project registry response".into());
-    }
-    Ok(())
+    registry_ack(query(root, &program, "check-project-registry-v1", registry)?.is_null())
+        .map_err(String::from)
 }
 
 /// Send JSON and drain the reply concurrently. Native requests can contain relative coordinates;
 /// the caller selects the directory in which the registration query must interpret them.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0ef9401ff9053fac35993de26faa4fa4f684609cd088f3a3166abfb99c54a58f Canonicalize the executable and forward the complete installed-query-v1 payload to Runner.
 fn query(root: &Path, program: &Path, operation: &str, input: &Value) -> Result<Value, String> {
     let program = program.canonicalize().map_err(|err| err.to_string())?;
     let runner = crate::host_runner(root)?;
@@ -195,22 +249,27 @@ fn query(root: &Path, program: &Path, operation: &str, input: &Value) -> Result<
 }
 #[cfg(not(verus_keep_ghost))]
 impl Registry {
+    // verus-boundary 375129c8c5783aaab8d6bc4f0cf8ab37ea057535e9e6e736ade3f1ce8f55334f Resolve the registered runner.path from the host JSON using native executable resolution.
     pub(crate) fn runner(&self, root: &Path) -> Result<PathBuf, String> {
         let name = self.config()["runner"]["path"]
             .as_str()
             .ok_or("missing registered runner path")?;
         crate::wire::resolve_program(root, name, None)
     }
+    // verus-boundary 5c6b697e54576df344ecb6a5bba03064d288f1ec2115d5527cd83ca519e3fc29 Read the candidate configuration document by its registered path.
     pub(crate) fn config(&self) -> &Value {
         &self.view["candidate"][&self.config_path]
     }
     /// Effective root and fragment declarations for the candidate endpoint.
+    // verus-boundary 658d5616f3241e78e5328d4aa5ef183621941e96a23dcd1f92507973b5dd9d90 Borrow the effective project declarations decoded from Registration.
     pub fn projects(&self) -> &Value {
         &self.projects
     }
+    // verus-boundary b0148b109463366490b0d75ce7e95881a88c8a92f24f31bf1221224ba73642dd Read the candidate judges document by its registry key.
     pub(crate) fn judges(&self) -> &Value {
         self.document("judges")
     }
+    // verus-boundary 9c3215663eb9f828f2258eee29b32f821f605a3634841cdf22b6c436a25dea06 Dereference a validated candidate registry path in the original document map.
     fn document(&self, id: &str) -> &Value {
         let path = self.config()["registries"][id]
             .as_str()
@@ -218,23 +277,21 @@ impl Registry {
         &self.view["candidate"][path]
     }
     /// Read the project view produced for a live or retained native request.
+    // verus-boundary 64111a2dff8939559d65e2addc80a9681e36985a1d1f0a0ef6316a00f423a772 Decode the project view and supply JSON object observations to project_documents.
     pub fn from_reply(reply: Value) -> Result<Self, String> {
         let view: Self = serde_json::from_value(reply).map_err(|e| e.to_string())?;
-        if !view.projects.is_object() {
-            return Err("E_PROTOCOL: registration project view missing effective projects".into());
-        }
         let documents = &view.view["candidate"];
-        for field in ["judges", "projects"] {
-            if !view.config()["registries"][field]
+        let registered = |field: &str| {
+            view.config()["registries"][field]
                 .as_str()
                 .and_then(|path| documents.get(path))
                 .is_some_and(Value::is_object)
-            {
-                return Err(format!(
-                    "E_PROTOCOL: registration project view missing {field}"
-                ));
-            }
-        }
+        };
+        project_documents(
+            view.projects.is_object(),
+            registered("judges"),
+            registered("projects"),
+        )?;
         Ok(view)
     }
 
@@ -269,6 +326,7 @@ impl Registry {
             .cloned()
             .ok_or_else(|| "E_COLLECTION_INPUT: native Filemap impact missing".into())
     }
+    // verus-boundary 547e88a8bcdb43ccd8d52a1073edfdf3c44b0528bb733e76783fe53dfd32fd17 Decode native-unit-view-v1, submit the binding to native_identity and native_inputs, and serialize the returned projections.
     pub(crate) fn native_unit(
         &self,
         root: &Path,
@@ -291,28 +349,24 @@ impl Registry {
                 "artifacts": artifacts, "transport": transport
             }),
         )?;
-        if reply["request_id"] != request.request_id
-            || reply["commits"] != json!([request.base.commit, request.candidate.commit])
-        {
-            return Err(
-                "E_COLLECTION_INPUT: native registration result has a different request or range"
-                    .into(),
-            );
-        }
+        native_identity(
+            reply["request_id"].as_str(),
+            &request.request_id,
+            reply["commits"] == json!([request.base.commit, request.candidate.commit]),
+        )?;
         let mut unit = Self::from_reply(reply["view"].clone())?;
-        if reply["effective_inputs"] != report["effective_inputs"] {
-            return Err("E_COLLECTION_INPUT: original native effective inputs differ".into());
-        }
+        let impact = &reply["impact_views"];
+        native_inputs(
+            reply["effective_inputs"] == report["effective_inputs"],
+            impact.is_object(),
+        )?;
         unit.effective_inputs = Some(Ok(reply["effective_inputs"].clone()));
-        let impact = reply
-            .get("impact_views")
-            .filter(|v| v.is_object())
-            .ok_or("E_COLLECTION_INPUT: native Filemap view missing")?;
         unit.impact_views = Some(
             json!({"request_id":reply["request_id"],"commits":reply["commits"],"impact_views":impact}),
         );
         Ok(unit)
     }
+    // verus-boundary 3d266fa46202728b382a506f69f5c11802780c368b192affe5b2a9f7b3228b9a Read the effective_inputs field from the Registration evidence response.
     pub(crate) fn evidence(
         &self,
         root: &Path,

@@ -521,6 +521,19 @@ fn project_view_uses_the_interpreted_candidate_for_root_and_fragment_operations(
         reply["projects"] = invalid;
         assert!(Registry::from_reply(reply.clone()).is_err());
     }
+    let mut incomplete = reply.clone();
+    incomplete["view"]["candidate"]["judges"] = json!(null);
+    incomplete["view"]["candidate"]["projects"] = json!([]);
+    for missing in ["effective projects", "judges", "projects"] {
+        assert_eq!(
+            Registry::from_reply(incomplete.clone()).err().unwrap(),
+            format!("E_PROTOCOL: registration project view missing {missing}")
+        );
+        incomplete["projects"] = projected.clone();
+        if missing == "judges" {
+            incomplete["view"]["candidate"]["judges"] = json!({});
+        }
+    }
     reply.as_object_mut().unwrap().remove("projects");
     assert!(Registry::from_reply(reply).is_err());
 }

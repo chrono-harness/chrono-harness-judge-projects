@@ -37,6 +37,29 @@ mod judge_response;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn native_registration_rejects_missing_or_stale_inputs() {
+    use state::registration::{native_identity, native_inputs, registration_tool, registry_ack};
+    let missing = native_identity(None, "id", true);
+    let stale = native_identity(Some("id"), "id", false);
+    let ok = native_identity(Some("id"), "id", true);
+    assert(missing.is_err() && stale.is_err() && ok.is_ok());
+    let changed = native_inputs(false, false);
+    let absent = native_inputs(true, false);
+    let both = native_inputs(true, true);
+    assert(changed matches Err(e) && e@ == "E_COLLECTION_INPUT: original native effective inputs differ"@);
+    assert(absent.is_err() && both.is_ok());
+    let fallback = registration_tool(false, None, "default");
+    let invalid = registration_tool(true, None, "default");
+    let pinned = registration_tool(true, Some("pin"), "default");
+    assert(fallback matches Ok(p) && p@ == "default"@);
+    assert(invalid.is_err());
+    assert(pinned matches Ok(p) && p@ == "pin"@);
+    let legal = registry_ack(true);
+    let unexpected = registry_ack(false);
+    assert(legal.is_ok() && unexpected.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
 fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
     use state::operation_claims::{route_identity, route_image};
     let absent = route_identity(None, "unit");
