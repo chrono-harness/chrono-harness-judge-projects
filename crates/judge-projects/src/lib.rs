@@ -8,7 +8,54 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
+#[cfg(not(verus_keep_ghost))]
+use verified_state::{
+    branch, first_match, process_observation, process_record, require_all, try_steps,
+};
+
 verus! {
+pub fn runner_paths(resolved_entry:bool, executable_entry:bool, invocation_executable:bool,
+    invocation_entry:bool, resolved_executable:bool) -> (valid:bool)
+    ensures valid == ((resolved_entry && (executable_entry || invocation_executable))
+        || (!resolved_entry && invocation_entry && resolved_executable)),
+{
+    if resolved_entry { executable_entry || invocation_executable }
+    else { invocation_entry && resolved_executable }
+}
+
+pub fn check_origin<F>(absolute:bool, separator:bool, matches_path:bool, retained:Option<bool>,
+    candidate:F, absolute_path:bool, literal:bool, basename:bool)
+    -> (out:Result<(),String>)
+    where F: FnOnce() -> Result<Option<bool>,String>,
+    requires (matches_path || (!absolute && !separator)) && retained.is_none() ==> candidate.requires(()),
+    ensures if (absolute || separator) && !matches_path {
+        out matches Err(e) && e@ == "E_COLLECTION_INPUT: original declared tool path"@
+    } else if let Some(valid) = retained {
+        out.is_ok() == valid && (out matches Err(e) ==> e@ == "E_COLLECTION_INPUT: original retained tool digest differs"@)
+    } else {
+        exists|r:Result<Option<bool>,String>| #[trigger] candidate.ensures((),r)
+            && match r {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(v) => out.is_ok() == (match v { Some(ok) => ok, None => absolute_path && (literal || basename) })
+                    && (out matches Err(e) ==> e@ == "E_COLLECTION_INPUT: original tool input is undeclared"@),
+            }
+    },
+{
+    if (absolute || separator) && !matches_path {
+        return Err("E_COLLECTION_INPUT: original declared tool path".to_string());
+    }
+    if let Some(valid) = retained {
+        return if valid { Ok(()) } else { Err("E_COLLECTION_INPUT: original retained tool digest differs".to_string()) };
+    }
+    let observed = candidate();
+    assert(candidate.ensures((), observed));
+    match observed {
+        Err(e) => Err(e),
+        Ok(v) => if admit_collected_tool(retained, v, absolute_path && (literal || basename)) {
+            Ok(())
+        } else { Err("E_COLLECTION_INPUT: original tool input is undeclared".to_string()) }
+    }
+}
 pub open spec fn field_text(v: Option<&str>) -> Option<Seq<char>> {
     match v { Some(s) => Some(s@), None => None }
 }
@@ -1627,6 +1674,7 @@ fn report_bytes(
 /// Validate the transported original context and declared input closure for
 /// both contributions and their finalized collector proof.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 99da90fd2687d4a3b5180af46a4b5bfcb18b1bc5c9e752d2ea9813fa40cc653a Transfer retained context, scope and preparation observations from Runner to require_all and process_observation before selecting original inputs.
 fn validate_retained_request_at(
     originals: &mut runtime_session::Session,
     req: &Request,
@@ -1645,47 +1693,66 @@ fn validate_retained_request_at(
         artifacts,
         transport,
     )?)?;
-    if wire::digest(&ctx)? != req.context.sha256
-        || ctx["base"] != req.base.commit
-        || ctx["candidate"] != req.candidate.commit
-    {
-        return Err("E_COLLECTION_INPUT: original context bytes differ".into());
-    }
-    if let Some(path) = ctx["retained_inputs"].as_str() {
-        if reader.decode::<Value>(&artifact_text(originals, path, artifacts, transport)?)?
-            != req.observations["retained"]
-        {
-            return Err("E_COLLECTION_INPUT: original retained snapshot differs".into());
-        }
-    }
-    if r.config()["schema_version"] == 4 {
-        let binding = &req.observations["preparation"];
-        originals.call::<()>(json!({"operation":"check-preparation","binding":binding,"transport":transport,"artifacts":artifacts}))?;
-        let prepared = &binding["result"];
-        if prepared["base"] != req.base.commit
-            || prepared["candidate"] != req.candidate.commit
-            || prepared["scope"] != json!(req.scope)
-            || prepared["context"]["semantic_digest"] != req.context.sha256
-        {
-            return Err("original preparation differs from full request".into());
-        }
-    }
+    require_all(
+        &[
+            wire::digest(&ctx)? == req.context.sha256,
+            ctx["base"] == req.base.commit,
+            ctx["candidate"] == req.candidate.commit,
+        ],
+        "E_COLLECTION_INPUT: original context bytes differ",
+    )?;
+    process_observation(
+        ctx["retained_inputs"].as_str(),
+        |path| -> Result<_, String> {
+            let snapshot =
+                reader.decode::<Value>(&artifact_text(originals, path, artifacts, transport)?)?;
+            require_all(
+                &[snapshot == req.observations["retained"]],
+                "E_COLLECTION_INPUT: original retained snapshot differs",
+            )
+            .map_err(String::from)
+        },
+    )?;
+    branch(
+        r.config()["schema_version"] == 4,
+        || {
+            let binding = &req.observations["preparation"];
+            originals.call::<()>(json!({"operation":"check-preparation","binding":binding,"transport":transport,"artifacts":artifacts}))?;
+            let prepared = &binding["result"];
+            require_all(
+                &[
+                    prepared["base"] == req.base.commit,
+                    prepared["candidate"] == req.candidate.commit,
+                    prepared["scope"] == json!(req.scope),
+                    prepared["context"]["semantic_digest"] == req.context.sha256,
+                ],
+                "original preparation differs from full request",
+            )
+            .map_err(String::from)
+        },
+        || Ok(()),
+    )?;
     validate_original_entry(&mut reader, req, r)?;
     reader.close()?;
-    if let Some(native) = native {
-        return native
-            .effective_inputs
-            .as_ref()
-            .ok_or("native unit effective inputs missing")?
-            .clone();
-    }
-    r.evidence(
-        root,
-        req,
-        json!({"mode":"retained","artifacts":artifacts,"transport":transport}),
+    process_record(
+        process_observation(native, |registry| {
+            registry
+                .effective_inputs
+                .as_ref()
+                .ok_or("native unit effective inputs missing")?
+                .clone()
+        })?,
+        || {
+            r.evidence(
+                root,
+                req,
+                json!({"mode":"retained","artifacts":artifacts,"transport":transport}),
+            )
+        },
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6d0538fb0b4e154e056702d66937d649da6f99850a028d04de12708dfcdb5406 Supply the resolved Unix paths, launcher and executable image to runner_paths and retained_runner_image.
 fn validate_original_entry(
     reader: &mut runtime_session::Session,
     req: &Request,
@@ -1710,28 +1777,32 @@ fn validate_original_entry(
     // A worktree-local launcher can resolve to a pinned installation outside
     // the host. Bind both the original invocation and its observed executable.
     // current_exe may also retain the literal form of a host-root alias.
-    let existing_match = if Path::new(resolved) == runner {
-        executable == runner || invocation == executable
-    } else {
-        invocation == runner && Path::new(resolved) == executable
-    };
+    let existing_match = runner_paths(
+        Path::new(resolved) == runner,
+        executable == runner,
+        invocation == executable,
+        invocation == runner,
+        Path::new(resolved) == executable,
+    );
     let image = entry["resolved_paths"]["paths"][0]
         .get("executable")
         .map(|value| value.as_str().ok_or("original runner image must be a path"))
         .transpose()?;
-    if !retained_runner_image(
-        existing_match,
-        invocation == runner && executable == runner,
-        image,
-        resolved,
-        r.config()["runner"]["sha256"].as_str(),
-        &req.runner.sha256,
-    ) {
-        return Err("E_COLLECTION_INPUT: original runner invocation differs".into());
-    }
-    Ok(())
+    require_all(
+        &[retained_runner_image(
+            existing_match,
+            invocation == runner && executable == runner,
+            image,
+            resolved,
+            r.config()["runner"]["sha256"].as_str(),
+            &req.runner.sha256,
+        )],
+        "E_COLLECTION_INPUT: original runner invocation differs",
+    )
+    .map_err(String::from)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ed20f1e564707471aaeb9d9be10a9360866500fb16592bbbfc88074320618e88 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
 fn validate_declared_tools(
     originals: &mut runtime_session::Session,
     plan: &Execution,
@@ -1744,10 +1815,13 @@ fn validate_declared_tools(
         .iter()
         .map(|op| op.method.tool.clone())
         .collect();
-    if plan.tools.keys().cloned().collect::<BTreeSet<_>>() != expected {
-        return Err("E_COLLECTION_INPUT: original tool set".into());
-    }
-    for (id, tool) in &plan.tools {
+    require_all(
+        &[plan.tools.keys().cloned().collect::<BTreeSet<_>>() == expected],
+        "E_COLLECTION_INPUT: original tool set",
+    )?;
+    let entries: Vec<_> = plan.tools.iter().collect();
+    try_steps(originals,entries.len(),|originals,k| -> Result<_,String> {
+        let (id,tool) = entries[k];
         let d = pair_checks::registered_row(
             r.config()["tools"].as_array().unwrap(),
             &["id"],
@@ -1762,15 +1836,11 @@ fn validate_declared_tools(
             "environment":plan.environment,"root":plan.root,"expected_version":d["expected_version"]});
         evidence_query::bind_tool_consumers(&mut query, d, &plan.operations);
         let checked = routes.query("retained-tool-v1", &query)?;
-        if checked["sha256"] != tool.sha256 {
-            return Err("E_TOOL_BINDING: retained routes tool identity differs".into());
-        }
-        let retained = r.config()["environment"]["inputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| plan.root.join(i["location"].as_str().unwrap()) == tool.path)
-            .map(|i| {
+        require_all(&[has_text(checked["sha256"].as_str(), &tool.sha256)],"E_TOOL_BINDING: retained routes tool identity differs")?;
+        let inputs = r.config()["environment"]["inputs"].as_array().unwrap();
+        let retained = first_match(inputs, |i| plan.root.join(i["location"].as_str().unwrap()) == tool.path)
+            .map(|index| {
+                let i = &inputs[index];
                 tool_input(
                     i["sha256"].as_str(),
                     || {
@@ -1782,28 +1852,21 @@ fn validate_declared_tools(
                 )
             });
         validate_collected_tool_origin(&plan.root, program, &tool.path, retained, |relative| {
-            if !r.filemap["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|file| file["path"] == relative)
-            {
-                return Ok(false);
-            }
-            let current: std::path::PathBuf =
-                originals.call(json!({"operation":"checked-path","path":relative}))?;
-            if wire::sha256(&fs::read(current).map_err(|e| e.to_string())?) != tool.sha256 {
-                return Err("E_COLLECTION_INPUT: candidate tool bytes differ".into());
-            }
-            Ok(true)
-        })
-        .map_err(|error| format!("{error}: {id}"))?;
-    }
-    Ok(())
+            let files = r.filemap["files"].as_array().unwrap();
+            branch(first_match(files, |file| file["path"] == relative).is_some(),|| {
+                let current: std::path::PathBuf = originals.call(json!({"operation":"checked-path","path":relative}))?;
+                require_all(&[wire::sha256(&fs::read(current).map_err(|e| e.to_string())?) == tool.sha256],
+                    "E_COLLECTION_INPUT: candidate tool bytes differ")?;
+                Ok(true)
+            },|| Ok(false))
+        }).map_err(|error| format!("{error}: {id}"))?;
+        Ok(originals)
+    }).map(|_| ())
 }
 
 /// Check the origin of a tool after Routes has validated its original observation.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 792388eaaf0d0637822159a460af9b7e61facbb33f21062b519df5619d6b39be Pass Unix path relations and the checked-path candidate reader to check_origin.
 pub fn validate_collected_tool_origin(
     root: &Path,
     program: &str,
@@ -1812,92 +1875,97 @@ pub fn validate_collected_tool_origin(
     verify_candidate: impl FnOnce(&str) -> Result<bool, String>,
 ) -> Result<(), String> {
     let declared = Path::new(program);
-    if (declared.is_absolute() || program.contains('/')) && root.join(declared) != path {
-        return Err("E_COLLECTION_INPUT: original declared tool path".into());
-    }
-    let candidate = if retained.is_none() {
-        path.strip_prefix(root)
-            .ok()
-            .map(|relative| verify_candidate(relative.to_str().ok_or("registered tool path")?))
-            .transpose()?
-    } else {
-        None
-    };
-    let system =
-        path.is_absolute() && (declared == path || path.file_name() == Some(declared.as_os_str()));
-    if !admit_collected_tool(retained, candidate, system) {
-        return Err(if retained.is_some() {
-            "E_COLLECTION_INPUT: original retained tool digest differs".into()
-        } else {
-            "E_COLLECTION_INPUT: original tool input is undeclared".into()
-        });
-    }
-    Ok(())
+    check_origin(
+        declared.is_absolute(),
+        program.contains('/'),
+        root.join(declared) == path,
+        retained,
+        || {
+            process_observation(path.strip_prefix(root).ok(), |relative| {
+                verify_candidate(relative.to_str().ok_or("registered tool path")?)
+            })
+        },
+        path.is_absolute(),
+        declared == path,
+        path.file_name() == Some(declared.as_os_str()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary eec791e68f80210fbbaa9cb07b9e8bf13b1e3fa0f80ebd4184e45e261e6faa2d Project the Routes plan and version streams into per-tool JSON with first_match and try_steps.
 fn unit_tools(report: &Value) -> Result<serde_json::Map<String, Value>, String> {
-    let route = report["judges"]
-        .as_array()
-        .ok_or("judges")?
-        .iter()
-        .find(|r| r["id"] == "routes")
-        .ok_or("routes")?;
+    let judges = report["judges"].as_array().ok_or("judges")?;
+    let route = &judges[first_match(judges, |row| row["id"] == "routes").ok_or("routes")?];
     let plan: Execution =
         serde_json::from_value(route["response"]["outputs"]["execution_plan"].clone())
             .map_err(|e| e.to_string())?;
-    let mut tools = serde_json::Map::new();
-    for (id, t) in &plan.tools {
+    let entries: Vec<_> = plan.tools.iter().collect();
+    try_steps(serde_json::Map::new(), entries.len(), |mut tools, i| {
+        let (id, t) = entries[i];
         let path = t
             .path
             .strip_prefix(&plan.root)
             .map(|p| format!("host:{}", p.display()))
             .unwrap_or_else(|_| format!("external:{}", t.path.display()));
         tools.insert(id.clone(),json!({"program":t.program,"path":path,"sha256":t.sha256,"version_argv":&t.version.argv[1..],"version_stdout_sha256":t.version.stdout_sha256,"version_stderr_sha256":t.version.stderr_sha256}));
-    }
-    Ok(tools)
+        Ok(tools)
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2b1ad29f275fc52e201566e25bdf0c1064abb419998d02700517e33e6eca4604 Index JSON observations by native platform and submit each previous value to consistent_observation via try_steps.
 fn merge_unit_tools(
     tools: &mut serde_json::Map<String, Value>,
     report: &Value,
     native: Option<&Value>,
     conflict: &str,
 ) -> Result<(), String> {
-    let tools = if let Some(source) = native {
-        let platform = source["selection"]["platform"]
+    let platform = process_observation(native, |source| {
+        source["selection"]["platform"]
             .as_str()
-            .ok_or("native tool platform")?;
-        tools
-            .entry(platform)
+            .ok_or("native tool platform")
+    })?;
+    let tools = match platform {
+        Some(name) => tools
+            .entry(name)
             .or_insert_with(|| json!({}))
             .as_object_mut()
-            .ok_or("native tool observations")?
-    } else {
-        tools
+            .ok_or("native tool observations")?,
+        None => tools,
     };
-    for (id, observation) in unit_tools(report)? {
-        let previous_matches = tools.get(&id).map(|previous| previous == &observation);
-        if !verified_state::consistent_observation(previous_matches) {
-            return Err(conflict.into());
-        }
-        tools.insert(id, observation);
-    }
-    Ok(())
+    let mut entries = unit_tools(report)?.into_iter();
+    let count = entries.len();
+    try_steps(
+        (tools, &mut entries),
+        count,
+        |(tools, entries), _| -> Result<_, String> {
+            let (id, observation) = entries.next().ok_or("missing tool observation")?;
+            let previous_matches = tools.get(&id).map(|previous| previous == &observation);
+            require_all(
+                &[verified_state::consistent_observation(previous_matches)],
+                conflict,
+            )?;
+            tools.insert(id, observation);
+            Ok((tools, entries))
+        },
+    )
+    .map(|_| ())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 00be8d0c3a3c0d90a4ce37a22d8263c816cd4ba8c03d677b1e11fea501e1266e Serialize the unit and finding for warning levels matched by has_text.
 fn append_unit_warnings(
     warnings: &mut Vec<Value>,
     unit: &str,
     report: &Value,
 ) -> Result<(), String> {
-    for finding in report["findings"].as_array().ok_or("unit findings")? {
-        if has_text(finding["level"].as_str(), "warning") {
-            warnings.push(json!({"unit":unit,"finding":finding}));
-        }
-    }
+    let findings = report["findings"].as_array().ok_or("unit findings")?;
+    warnings.extend(
+        findings
+            .iter()
+            .filter(|f| has_text(f["level"].as_str(), "warning"))
+            .map(|finding| json!({"unit":unit,"finding":finding})),
+    );
     Ok(())
 }
 

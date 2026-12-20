@@ -85,6 +85,14 @@ fn native_registration_rejects_missing_or_stale_inputs() {
 
 #[cfg(verus_keep_ghost)]
 fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
+    use state::project_dispatch::{check_origin,runner_paths};
+    let no_candidate = || -> (r:Result<Option<bool>,String>) requires false, { Ok(None) };
+    let changed = check_origin(false,false,true,Some(false),no_candidate,true,true,true);
+    let conflict = check_origin(false,true,false,Some(true),no_candidate,true,true,true);
+    let local_mismatch = check_origin(false,false,true,None,
+        || -> (r:Result<Option<bool>,String>) ensures r == Ok::<_,String>(Some(false)), { Ok(Some(false)) },true,true,true);
+    let wrong_entry = runner_paths(false,true,true,false,true);
+    assert(changed.is_err() && conflict.is_err() && local_mismatch.is_err() && !wrong_entry);
     let outside = state::operation_io::managed_output(true,Some(5u8),false);
     let unclaimed = state::operation_io::managed_output(false,Some(5u8),true);
     let owned = state::operation_io::managed_output(true,Some(5u8),true);

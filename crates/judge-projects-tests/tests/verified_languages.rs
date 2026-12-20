@@ -5,6 +5,9 @@ mod languages;
 use languages as verified_languages;
 #[path = "../../judge-projects/src/pair_checks.rs"]
 mod pair_checks;
+#[cfg(not(verus_keep_ghost))]
+#[path = "../../judge-projects/src/verified_state.rs"]
+mod verified_state;
 #[cfg(verus_keep_ghost)]
 use pair_checks::RegistryColumns;
 #[cfg(not(verus_keep_ghost))]
