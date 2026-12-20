@@ -38,6 +38,14 @@ mod judge_response;
 verus! {
 #[cfg(verus_keep_ghost)]
 fn native_registration_rejects_missing_or_stale_inputs() {
+    use state::evidence_query::{projected_job,native_binding,consumer};
+    let same = projected_job(Some("unit"),Some("unit"));
+    let different = projected_job(Some("unit"),Some("collect"));
+    assert(same.is_none() && different matches Some((s,d)) && s@ == "unit"@ && d@ == "collect"@);
+    let duplicate = native_binding(false,true,true,true,true,true,true,true,true,true,true,true);
+    let git_mismatch = native_binding(true,true,true,true,true,true,true,true,true,true,true,false);
+    let missing = consumer(None,"cc");
+    assert(!duplicate && !git_mismatch && !missing);
     use state::registration::{platform_selector, query_filemap, merge_processes};
     let old = platform_selector(Some("chrono-git-configs/v3"));
     let other = platform_selector(None);

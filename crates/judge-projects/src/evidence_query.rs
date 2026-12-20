@@ -13,7 +13,38 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_state::{branch, first_match, process_observation, require_all, try_steps};
+
 verus! {
+pub fn projected_job<'a>(source: Option<&'a str>, destination: Option<&'a str>)
+    -> (out: Option<(&'a str,&'a str)>)
+    ensures out == match (source,destination) {
+        (Some(s),Some(d)) if s@ != d@ => Some((s,d)),
+        _ => None,
+    },
+{
+    match (source,destination) {
+        (Some(s),Some(d)) if s != d => Some((s,d)),
+        _ => None,
+    }
+}
+
+pub fn native_binding(unique:bool, context:bool, report:bool, transported:bool, same_transport:bool,
+    artifact:bool, scope:bool, ci:bool, job:bool, selected:bool, prepared:bool, git:bool)
+    -> (accepted:bool)
+    ensures accepted == (unique && context && report && transported && same_transport &&
+        artifact && scope && ci && job && selected && prepared && git),
+{
+    unique && context && report && transported && same_transport && artifact && scope &&
+        ci && job && selected && prepared && git
+}
+
+pub fn consumer(tool:Option<&str>, expected:&str) -> (selected:bool)
+    ensures selected == (tool matches Some(t) && t@ == expected@),
+{
+    match tool { Some(t) => t == expected, None => false }
+}
 pub(crate) fn ensure_session<T, E, F>(session: &mut Option<T>, open: F) -> (result: Result<(), E>)
     where F: FnOnce() -> Result<T, E>,
     requires old(session).is_none() ==> open.requires(()),
@@ -204,19 +235,20 @@ use std::{io::Read, path::Path};
 
 /// Routes replays feature checks against the original unit, including shared tools.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ebc2ac06391051ab30d4fe15fdddd5ccad1b594a70e099ec55c978d60a04155e Copy optional version requirements and serialize operation names selected by consumer.
 pub fn bind_tool_consumers(
     query: &mut Value,
     declaration: &Value,
     operations: &[crate::routes::Operation],
 ) {
-    if let Some(requirements) = declaration.get("version_requirements") {
+    declaration.get("version_requirements").map(|requirements| {
         query["version_requirements"] = requirements.clone();
         query["consumers"] = operations
             .iter()
-            .filter(|op| declaration["id"] == op.method.tool)
+            .filter(|op| consumer(declaration["id"].as_str(), &op.method.tool))
             .map(|op| json!(op.method.operation))
             .collect();
-    }
+    });
 }
 
 /// Compare the original platform declaration and the effective declaration used for the unit plan.
@@ -370,13 +402,15 @@ struct Collection {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1fb6835e5d0bd00dcf908d33cb468ffc042481a998bd309268500e58f441231d Supply live or retained request JSON and effective inputs to process_observation, require_all and verify_completion.
 pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
     let query: Collection = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let current = &query.request;
     current.validate_at(root, &crate::host_runner(root)?)?;
-    if current.candidate.root != root {
-        return Err("collection declaration root differs from current checkout".into());
-    }
+    require_all(
+        &[current.candidate.root == root],
+        "collection declaration root differs from current checkout",
+    )?;
     let mut reader = crate::git_reader::Reader::open(current)?;
     let registrations =
         crate::registration::views(current, &mut reader, &mut Default::default(), false)?;
@@ -386,30 +420,32 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
         &registrations.runner(root)?,
         "retained-artifacts-v1",
     )?;
-    let (request, artifacts) = if let Some(retained) = &query.retained {
-        let original = &retained.request;
-        let observed = validate_retained_request_at(
-            &mut originals,
-            original,
-            &registrations,
-            &retained.artifacts,
-            root,
-            None,
-            None,
-        )?;
-        if observed != query.effective_inputs {
-            return Err("collected producer retained inputs differ".into());
-        }
-        (
-            original,
-            Some(
-                originals
-                    .call(json!({"operation":"transport-map","artifacts":retained.artifacts}))?,
-            ),
-        )
-    } else {
-        (current, None)
-    };
+    let (request, artifacts) =
+        process_observation(query.retained.as_ref(), |retained| -> Result<_, String> {
+            let original = &retained.request;
+            let observed = validate_retained_request_at(
+                &mut originals,
+                original,
+                &registrations,
+                &retained.artifacts,
+                root,
+                None,
+                None,
+            )?;
+            require_all(
+                &[observed == query.effective_inputs],
+                "collected producer retained inputs differ",
+            )?;
+            Ok((
+                original,
+                Some(
+                    originals.call(
+                        json!({"operation":"transport-map","artifacts":retained.artifacts}),
+                    )?,
+                ),
+            ))
+        })?
+        .unwrap_or((current, None));
     verify_completion(
         &mut originals,
         request,
@@ -500,6 +536,7 @@ pub fn native_collection_sources(
 /// Bind a unit's platform and job to its original report, transported input pair
 /// and immutable acquisition. Both the first collection and completed replay use this entry.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 15cc615bf4c671abd6faa18a7e416e32e8c7e8f5e0a9603fe3db0615f12c0d07 Decode preparation context and transport JSON and submit all acquisition observations to native_binding.
 pub fn native_unit_source<'a>(
     sources: &'a [Value],
     unit: &str,
@@ -509,8 +546,8 @@ pub fn native_unit_source<'a>(
     report: &Value,
 ) -> Result<&'a Value, String> {
     let error = "E_COLLECTION_INPUT: native unit source differs";
-    let mut matches = sources.iter().filter(|row| row["unit"] == unit);
-    let source = matches.next().ok_or(error)?;
+    let index = first_match(sources, |row| row["unit"] == unit).ok_or(error)?;
+    let source = &sources[index];
     let pair = &source["pair"];
     let digest = pair["sha256"]
         .as_str()
@@ -526,27 +563,31 @@ pub fn native_unit_source<'a>(
     let context_bytes =
         Vec::<u8>::deserialize(&prep["result"]["context"]["raw"]).map_err(|e| e.to_string())?;
     let context: Value = serde_json::from_slice(&context_bytes).map_err(|e| e.to_string())?;
-    if context["retained_inputs"] != path
-        || matches.next().is_some()
-        || source["report"] != json!({"path":report_path,"sha256":report_sha256})
-        || transport.is_null()
-        || source["transport"] != *transport
-        || report["artifacts"][path]["sha256"] != digest
-        || prep["result"]["scope"] != json!({"kind":"unit","unit":unit})
-        || prep["result"]["source"] != "ci"
-        || prep["environment"]["effective"]["GITHUB_JOB"] != crate::wire::sha256(job.as_bytes())
-        || source["selection"].is_null()
-        || source["selection"] != prep["selection"]
-        || source["selection"] != observations["git_facts"]["selection"]
-    {
-        return Err(format!("{error}: {unit}"));
-    }
+    require_all(
+        &[native_binding(
+            first_match(&sources[index + 1..], |row| row["unit"] == unit).is_none(),
+            context["retained_inputs"] == path,
+            source["report"] == json!({"path":report_path,"sha256":report_sha256}),
+            !transport.is_null(),
+            source["transport"] == *transport,
+            report["artifacts"][path]["sha256"] == digest,
+            prep["result"]["scope"] == json!({"kind":"unit","unit":unit}),
+            prep["result"]["source"] == "ci",
+            prep["environment"]["effective"]["GITHUB_JOB"] == crate::wire::sha256(job.as_bytes()),
+            !source["selection"].is_null(),
+            source["selection"] == prep["selection"],
+            source["selection"] == observations["git_facts"]["selection"],
+        )],
+        error,
+    )
+    .map_err(|e| format!("{e}: {unit}"))?;
     Ok(source)
 }
 
 /// Restore only a recorded CI acquisition-job projection. Registration validates
 /// the returned document's complete identity against the original unit report.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 732cfdf1a12ade6f4f568ff34833278c9ce926da25c1942d4807599664b61be6 Read composition originals and project the two endpoint environments through try_steps, jobs_match and require_all.
 pub fn composed_unit_inputs(
     collection: &Value,
     unit: &Value,
@@ -560,15 +601,24 @@ pub fn composed_unit_inputs(
     let preparation = &collection["preparation"]["result"];
     let mut original =
         |descriptor: &Value| preparation_original(preparation, descriptor, &mut read);
-    if preparation["source"] != "ci" || unit["preparation"]["result"]["source"] != "ci" {
-        return Err(error.into());
-    }
+    require_all(
+        &[
+            preparation["source"] == "ci",
+            unit["preparation"]["result"]["source"] == "ci",
+        ],
+        error,
+    )?;
     let evidence = &preparation["evidence"];
     let ci =
         original(&json!({"path":evidence["report_path"], "sha256":evidence["report_sha256"]}))?;
-    if ci["schema"] != "chrono-ci-inputs/v1" || ci["scope"] != preparation["scope"] {
-        return Err(format!("{error}: CI collection evidence differs"));
-    }
+    require_all(
+        &[
+            ci["schema"] == "chrono-ci-inputs/v1",
+            ci["scope"] == preparation["scope"],
+        ],
+        error,
+    )
+    .map_err(|e| format!("{e}: CI collection evidence differs"))?;
     let receipt = original(&ci["input_composition"])?;
     let pair_path = |observations: &Value| -> Result<String, String> {
         let prep = &observations["preparation"]["result"];
@@ -581,35 +631,46 @@ pub fn composed_unit_inputs(
     };
     let output_path = pair_path(collection)?;
     let output_bytes = read(&output_path)?;
-    if receipt["schema"] != "chrono-input-composition-result/v1"
-        || ci["base"] != preparation["base"]
-        || ci["candidate"] != preparation["candidate"]
-        || receipt["base"] != preparation["base"]
-        || receipt["candidate"] != preparation["candidate"]
-        || receipt["output"]
-            != json!({"path":output_path, "sha256":crate::wire::sha256(&output_bytes)})
-        || serde_json::from_slice::<Value>(&output_bytes).map_err(|e| e.to_string())?
-            != collection["retained"]
-    {
-        return Err(format!("{error}: composed endpoints or output differ"));
-    }
+    let mismatch = |e| format!("{e}: composed endpoints or output differ");
+    require_all(
+        &[
+            receipt["schema"] == "chrono-input-composition-result/v1",
+            ci["base"] == preparation["base"],
+            ci["candidate"] == preparation["candidate"],
+            receipt["base"] == preparation["base"],
+            receipt["candidate"] == preparation["candidate"],
+            receipt["output"]
+                == json!({"path":output_path, "sha256":crate::wire::sha256(&output_bytes)}),
+        ],
+        error,
+    )
+    .map_err(mismatch)?;
+    require_all(
+        &[
+            serde_json::from_slice::<Value>(&output_bytes).map_err(|e| e.to_string())?
+                == collection["retained"],
+        ],
+        error,
+    )
+    .map_err(mismatch)?;
     let source_path = pair_path(unit)?;
     let digest = unit_artifacts[&source_path]["sha256"]
         .as_str()
         .filter(|s| crate::wire::is_digest(s))
         .ok_or(error)?;
-    let mut sources = receipt["originals"]
-        .as_array()
-        .ok_or(error)?
-        .iter()
-        .filter(|record| record["unit_job"]["unit"] == name);
-    let source = sources.next().ok_or(error)?;
-    if sources.next().is_some()
-        || source["source"] != json!({"path":source_path, "sha256":digest})
-        || source["retained"]["sha256"] != source["source"]["sha256"]
-    {
-        return Err(format!("{error}: composed unit original differs"));
-    }
+    let sources = receipt["originals"].as_array().ok_or(error)?;
+    let belongs = |row: &Value| row["unit_job"]["unit"] == name;
+    let index = first_match(sources, belongs).ok_or(error)?;
+    let source = &sources[index];
+    require_all(
+        &[
+            first_match(&sources[index + 1..], belongs).is_none(),
+            source["source"] == json!({"path":source_path, "sha256":digest}),
+            source["retained"]["sha256"] == source["source"]["sha256"],
+        ],
+        error,
+    )
+    .map_err(|e| format!("{e}: composed unit original differs"))?;
     let job = source["unit_job"]["job"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -618,46 +679,69 @@ pub fn composed_unit_inputs(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or(error)?;
-    for (entry, identity) in [(unit, job), (collection, collector)] {
-        if entry["preparation"]["environment"]["effective"]["GITHUB_JOB"]
-            != crate::wire::sha256(identity.as_bytes())
-        {
-            return Err(format!("{error}: CI acquisition job differs"));
-        }
-    }
-    for endpoint in ["base", "candidate"] {
-        let unit_env = &unit["retained"][endpoint]["environment"];
-        let collected_env = &collection["retained"][endpoint]["environment"];
-        if unit_env.get("GITHUB_JOB") != collected_env.get("GITHUB_JOB") {
-            if !jobs_match(
-                unit_env["GITHUB_JOB"].as_str(),
-                collected_env["GITHUB_JOB"].as_str(),
-                job,
-                collector,
-            ) {
-                return Err(format!("{error}: retained job projection differs"));
-            }
-            for field in ["environment", "inherited"] {
-                let value = &mut expected["endpoints"][endpoint][field]["GITHUB_JOB"];
-                if *value != collector
-                    || observed["endpoints"][endpoint][field]["GITHUB_JOB"] != job
-                {
-                    return Err(format!("{error}: effective job projection differs"));
-                }
-                *value = json!(job);
-            }
-        }
-    }
+    let entries = [(unit, job), (collection, collector)];
+    try_steps((), entries.len(), |(), i| {
+        let (entry, identity) = entries[i];
+        require_all(
+            &[
+                entry["preparation"]["environment"]["effective"]["GITHUB_JOB"]
+                    == crate::wire::sha256(identity.as_bytes()),
+            ],
+            error,
+        )
+        .map_err(|e| format!("{e}: CI acquisition job differs"))
+    })?;
+    let sides = ["base", "candidate"];
+    try_steps(
+        &mut expected,
+        sides.len(),
+        |expected, i| -> Result<_, String> {
+            let endpoint = sides[i];
+            let unit_env = &unit["retained"][endpoint]["environment"];
+            let collected_env = &collection["retained"][endpoint]["environment"];
+            transform_receipt(
+                unit_env.get("GITHUB_JOB") != collected_env.get("GITHUB_JOB"),
+                || {
+                    require_all(
+                        &[jobs_match(
+                            unit_env["GITHUB_JOB"].as_str(),
+                            collected_env["GITHUB_JOB"].as_str(),
+                            job,
+                            collector,
+                        )],
+                        error,
+                    )
+                    .map_err(|e| format!("{e}: retained job projection differs"))?;
+                    let fields = ["environment", "inherited"];
+                    try_steps(&mut *expected, fields.len(), |expected, j| {
+                        let field = fields[j];
+                        let value = &mut expected["endpoints"][endpoint][field]["GITHUB_JOB"];
+                        require_all(
+                            &[
+                                *value == collector,
+                                observed["endpoints"][endpoint][field]["GITHUB_JOB"] == job,
+                            ],
+                            error,
+                        )
+                        .map_err(|e| format!("{e}: effective job projection differs"))?;
+                        *value = json!(job);
+                        Ok::<_, String>(expected)
+                    })?;
+                    Ok::<_, String>(())
+                },
+            )?;
+            Ok(expected)
+        },
+    )?;
     expected["identity"] = observed["identity"].clone();
-    if expected != *observed {
-        return Err(error.into());
-    }
+    require_all(&[expected == *observed], error)?;
     Ok(expected)
 }
 
 /// Compare Filemap's complete global provenance at the job of the retained unit.
 /// The caller has already bound the two effective input environments to the Inputs receipt.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e3140f477b9d68af5934773c3baeaf3bf17260b41f5f8bc2b4c3999a8502e169 Adapt Filemap records to projected_job and try_steps, with scoped replay selected by branch.
 pub fn composed_unit_impact(
     impact: &Value,
     collected: &Value,
@@ -665,40 +749,39 @@ pub fn composed_unit_impact(
     replay_scoped: impl FnOnce() -> Result<Value, String>,
 ) -> Result<Value, String> {
     // A scoped witness hashes records that can be absent from its visible graph.
-    if impact.get("inventory_sha256").is_some() {
-        return replay_scoped();
-    }
-    let mut expected = impact.clone();
-    let record = "/records/config/environment/GITHUB_JOB";
-    for endpoint in ["base", "candidate"] {
-        let job = |inputs: &Value| {
-            inputs["endpoints"][endpoint]["environment"]["GITHUB_JOB"]
-                .as_str()
-                .map(str::to_owned)
-        };
-        let (Some(source), Some(destination)) = (job(unit), job(collected)) else {
-            continue;
-        };
-        if source == destination {
-            continue;
-        }
-        let Some(value) = expected
-            .get_mut("records")
-            .and_then(|records| records.get_mut(record))
-            .and_then(|r| r.get_mut(endpoint))
-            .and_then(|side| side.get_mut("value"))
-        else {
-            continue;
-        };
-        if value["inherit"] != true
-            || !value["value"].is_null()
-            || value["effective"] != destination
-        {
-            return Err(
-                "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs".into(),
-            );
-        }
-        value["effective"] = json!(source);
-    }
-    Ok(expected)
+    branch(
+        impact.get("inventory_sha256").is_some(),
+        replay_scoped,
+        || {
+            let record = "/records/config/environment/GITHUB_JOB";
+            let sides = ["base", "candidate"];
+            try_steps(impact.clone(), sides.len(), |mut expected, i| {
+                let side = sides[i];
+                let jobs = projected_job(
+                    unit["endpoints"][side]["environment"]["GITHUB_JOB"].as_str(),
+                    collected["endpoints"][side]["environment"]["GITHUB_JOB"].as_str(),
+                );
+                process_observation(jobs, |(source, destination)| {
+                    let value = expected
+                        .get_mut("records")
+                        .and_then(|rows| rows.get_mut(record))
+                        .and_then(|r| r.get_mut(side))
+                        .and_then(|side| side.get_mut("value"));
+                    process_observation(value, |value| {
+                        require_all(
+                            &[
+                                value["inherit"] == true,
+                                value["value"].is_null(),
+                                value["effective"] == destination,
+                            ],
+                            "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs",
+                        )?;
+                        value["effective"] = json!(source);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                Ok(expected)
+            })
+        },
+    )
 }
