@@ -215,12 +215,14 @@ pub fn component_overlap<'a, 'b, A: Components<'a>, B: Components<'b>>(first: A,
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Components<'a> for std::path::Components<'a> {
+    // verus-boundary 17ff3f7cca6ab91390cada5f0d21be6cc892f86eecf8bc68b8ba7a01660bdaae Borrow the OS encoding of the next standard library path component.
     fn next_component(&mut self) -> Option<&'a [u8]> {
         self.next().map(|part| part.as_os_str().as_encoded_bytes())
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 52ad49c40b13f3c8d48c332049df69290aa04e3df4c3b2001a163d0efce102a5 Supply Rust path iterators to the verified component_overlap comparison.
 pub(crate) fn paths_overlap(a: &str, b: &str) -> bool {
     component_overlap(
         std::path::Path::new(a).components(),

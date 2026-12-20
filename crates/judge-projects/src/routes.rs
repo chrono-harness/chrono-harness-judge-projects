@@ -9,9 +9,32 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
+use super::receipt_timeout::exact_observation_timeout;
+#[cfg(not(verus_keep_ghost))]
+use crate::receipt::exact_observation_timeout;
+#[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+pub(crate) fn decimal_timeout(parsed: Option<u64>, canonical: bool) -> (out: Option<u64>)
+    ensures out == match parsed {
+        Some(seconds) if canonical && seconds > 9007199254740991 => Some(seconds),
+        _ => None,
+    },
+{
+    if canonical { exact_observation_timeout(parsed) } else { None }
+}
+
+pub(crate) fn context_request(actual: Option<&str>, request: &str) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (actual matches Some(id) && id@ == request@),
+        out matches Err(e) ==> e@ == "E_PLAN_IDENTITY: route context differs"@,
+{
+    match actual {
+        Some(id) if id == request => Ok(()),
+        _ => Err("E_PLAN_IDENTITY: route context differs"),
+    }
+}
+
 pub(crate) fn route_identity(actual: Option<&str>, plan: &str) -> (out: Result<(), &'static str>)
     ensures out.is_ok() == (actual matches Some(id) && id@ == plan@),
         out matches Err(e) ==> e@ == "E_PLAN_IDENTITY: routes response differs"@,
@@ -141,6 +164,7 @@ impl Claims {
 pub(crate) struct OutputPaths;
 #[cfg(not(verus_keep_ghost))]
 impl Conflict for OutputPaths {
+    // verus-boundary 0ddc3adb204d9a4cc3e84207fbb8cd2945ca9e4bb81f96052b596f72a2dc4eeb Pass native path strings to paths_overlap for component-wise comparison.
     fn conflicts(&self, a: &String, b: &String) -> bool {
         crate::wire::paths_overlap(a, b)
     }
@@ -384,6 +408,7 @@ impl<'a> Routes<'a> {
         reply.dispatch.admit(plan.operations.len())?;
         Ok(reply.dispatch)
     }
+    // verus-boundary 035ac5b433cf9ccb56c851c6460be268da30df011d21955a88a3fb7928e83a0a Decode the Routes null, string or invalid error field and forward both identities to receipt_reply.
     pub fn check_receipt(
         &self,
         plan: &Execution,
@@ -430,14 +455,13 @@ impl<'a> Routes<'a> {
             error,
         )
     }
+    // verus-boundary 2605f51f5f79900727a1e29f8470b92537b6e07fddbd144da649b6f3d8110179 Project the plan-context-v1 request ID into context_request and return its binding field.
     pub fn binding(&self, req: &crate::wire::Request, effective: &Value) -> Result<Value, String> {
         let reply = self.query(
             "plan-context-v1",
             &json!({"request":req,"effective_inputs":effective,"templates":{}}),
         )?;
-        if reply["request_id"] != req.request_id {
-            return Err("E_PLAN_IDENTITY: route context differs".into());
-        }
+        context_request(reply["request_id"].as_str(), &req.request_id)?;
         Ok(reply["binding"].clone())
     }
 }
@@ -448,16 +472,15 @@ impl<'a> Routes<'a> {
 pub(crate) mod timeout_wire {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
-    const SAFE: u64 = (1 << 53) - 1;
-
+    // verus-boundary 60a64ec39761aafac8329bd335119c78491ce14e2bee94608d1bd984c243095f Dispatch the integer or decimal selected by exact_observation_timeout to Serde.
     pub fn serialize<S: Serializer>(seconds: &u64, s: S) -> Result<S::Ok, S::Error> {
-        if *seconds <= SAFE {
-            s.serialize_u64(*seconds)
-        } else {
-            s.collect_str(seconds)
+        match super::exact_observation_timeout(Some(*seconds)) {
+            Some(wide) => s.collect_str(&wide),
+            None => s.serialize_u64(*seconds),
         }
     }
 
+    // verus-boundary 9c163f84c352b7c00dc09037428a31dffc6b6167e83059ce726e34011b5b35f5 Encode the process timeout from exact_observation_timeout in the JSON receipt.
     pub fn observation<S: Serializer>(
         process: &crate::wire::ProcessResult,
         s: S,
@@ -477,11 +500,13 @@ pub(crate) mod timeout_wire {
         #[derive(Deserialize)]
         struct Wrapped(#[serde(deserialize_with = "super::deserialize")] u64);
 
+        // verus-boundary 63a49467f2a75345495a8f238948f8946bbf5c37adbbae09554632bd06f60073 Unwrap Serde optional timeouts decoded by the same decimal codec.
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
             Ok(Option::<Wrapped>::deserialize(d)?.map(|wrapped| wrapped.0))
         }
     }
 
+    // verus-boundary ad37758b823c0a519efc63722f5613c96b1347851bc3d32ac9ec01326c338e1c Pass the u64 parser result and canonical decimal comparison to decimal_timeout.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -491,11 +516,11 @@ pub(crate) mod timeout_wire {
         }
         match Timeout::deserialize(d)? {
             Timeout::Number(value) => Ok(value),
-            Timeout::Decimal(text) => text
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > SAFE && n.to_string() == text)
-                .ok_or_else(|| D::Error::custom("invalid exact timeout")),
+            Timeout::Decimal(text) => {
+                let parsed = text.parse::<u64>().ok();
+                super::decimal_timeout(parsed, parsed.is_some_and(|n| n.to_string() == text))
+                    .ok_or_else(|| D::Error::custom("invalid exact timeout"))
+            }
         }
     }
 }

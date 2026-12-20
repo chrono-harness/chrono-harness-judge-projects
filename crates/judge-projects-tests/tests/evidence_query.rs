@@ -7,6 +7,45 @@ use serde_json::json;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn operation_timeout_encodes_the_full_u64_without_rounding() {
+    use chrono_judge_projects::evidence_query::bind_tool_consumers;
+    let row = |seconds: serde_json::Value| {
+        serde_json::from_value(json!({
+            "method": {"operation":"test", "owner":"unit", "tool":"tool", "argv":[]},
+            "predecessors":[], "timeout_seconds":seconds, "output_limit_bytes":128
+        }))
+    };
+    for seconds in [0, 9007199254740991, 9007199254740992, u64::MAX] {
+        let op = row(json!(seconds)).unwrap();
+        let mut query = json!({});
+        bind_tool_consumers(
+            &mut query,
+            &json!({"id":"tool","version_requirements":[]}),
+            std::slice::from_ref(&op),
+        );
+        assert_eq!(query["consumers"], json!(["test"]));
+        let encoded = serde_json::to_value(op).unwrap()["timeout_seconds"].clone();
+        let expected = if seconds <= 9007199254740991 {
+            json!(seconds)
+        } else {
+            json!(seconds.to_string())
+        };
+        assert_eq!(encoded, expected);
+        assert_eq!(row(encoded).unwrap().timeout_seconds, seconds);
+    }
+    for text in [
+        "0",
+        "9007199254740991",
+        "+9007199254740992",
+        "09007199254740992",
+        "18446744073709551616",
+    ] {
+        assert!(row(json!(text)).is_err(), "{text}");
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn digest_identity_is_exact_lowercase_ascii() {
     use chrono_judge_projects::wire::is_digest;
     assert!(is_digest(&"0123456789abcdef".repeat(4)));

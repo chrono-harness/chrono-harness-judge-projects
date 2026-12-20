@@ -554,6 +554,12 @@ fn streams_cover_only_the_announced_bytes(stdout: usize, stderr: usize, actual: 
 
 #[cfg(verus_keep_ghost)]
 fn receipt_preserves_each_wide_timeout() {
+    let numeric = state::operation_claims::decimal_timeout(Some(9007199254740991), true);
+    let decimal = state::operation_claims::decimal_timeout(Some(9007199254740992), true);
+    let padded = state::operation_claims::decimal_timeout(Some(u64::MAX), false);
+    let overflow = state::operation_claims::decimal_timeout(None, false);
+    assert(numeric.is_none() && decimal == Some(9007199254740992u64));
+    assert(padded.is_none() && overflow.is_none());
     let absent = state::receipt_timeout::exact_observation_timeout(None);
     let small = state::receipt_timeout::exact_observation_timeout(Some(9007199254740991));
     let first = state::receipt_timeout::exact_observation_timeout(Some(9007199254740992));
