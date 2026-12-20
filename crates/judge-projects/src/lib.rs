@@ -409,15 +409,15 @@ pub(crate) fn drive<S,F>(initial:Schedule<S>,round:F) -> (out:Result<Schedule<S>
     Ok(current)
 }
 
-pub(crate) fn claim_effect<T,B,F>(action:Claim,blocked:B,launch:F) -> (out:(Option<T>,bool))
+pub(crate) fn claim_effect<T,B,F>(action:Claim,progressed:bool,blocked:B,launch:F) -> (out:(Option<T>,bool))
     where B: FnOnce()->Option<T>, F:FnOnce()->Option<T>,
     requires action == Claim::Block ==> blocked.requires(()), action == Claim::Start ==> launch.requires(()),
-    ensures out.1 == (action != Claim::Wait), match action {
+    ensures out.1 == (progressed || action != Claim::Wait), match action {
         Claim::Wait => out.0.is_none(), Claim::Block => blocked.ensures((),out.0),
         Claim::Start => launch.ensures((),out.0),
     },
 {
-    match action { Claim::Wait => (None,false), Claim::Block => (blocked(),true), Claim::Start => (launch(),true) }
+    match action { Claim::Wait => (None,progressed), Claim::Block => (blocked(),true), Claim::Start => (launch(),true) }
 }
 
 pub fn resource_check<F:FnOnce()->bool>(ready:bool,running:usize,limit:usize,overlap:F) -> (conflict:bool)
@@ -596,7 +596,7 @@ impl Results {
 }
 /// Execute a plan admitted by the installed routes judge.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 121b25cb57d6642caf8dee0bf34522e0a865c8a9fe3244aedec2206b5d7b434e Supply scoped worker launch, channel receive, tracing and Runner finalization to drive, try_steps, claim, claim_effect and scheduler_wait.
+// verus-boundary b9d5fa5633b7e4381a348f8579445e8e5d00a3703cd3b565435fab4957be0fb2 Supply worker launch, channel IO, tracing and Runner finalization. Pass the accumulated progress from claim_effect directly to scheduler_wait.
 fn execute(
     plan: &Execution,
     routes: &Routes,
@@ -672,8 +672,9 @@ fn execute(
                             prerequisites == verified_state::Prerequisites::Waiting,
                             conflict,
                         );
-                        let (result, acted) = claim_effect(
+                        let (result, progressed) = claim_effect(
                             action,
+                            progressed,
                             || {
                                 tracing::info!(
                                     event_id = "projects.operation_blocked",
@@ -753,7 +754,7 @@ fn execute(
                             rows.insert(index, row);
                             Ok::<_, String>(())
                         })?;
-                        Ok((pending, running, statuses, rows, progressed || acted))
+                        Ok((pending, running, statuses, rows, progressed))
                     },
                 )?;
                 let wait = scheduler_wait(running.len(), pending.len(), progressed)

@@ -735,8 +735,13 @@ fn capacity_and_failed_dependencies_change_different_sets() {
     use state::project_dispatch::{Claim, claim, scheduler_wait};
     use state::project_dispatch::{claim_effect,finish_or_hold};
     let never = || -> (r:Option<u8>) requires false, { None };
-    let waiting_action = claim_effect(Claim::Wait,never,never);
-    let blocked_action = claim_effect(Claim::Block, || -> (r:Option<u8>) ensures r == Some(3u8), { Some(3) },never);
+    let waiting_action = claim_effect(Claim::Wait,false,never,never);
+    let blocked_action = claim_effect(Claim::Block,false, || -> (r:Option<u8>) ensures r == Some(3u8), { Some(3) },never);
+    let after_block = claim_effect(Claim::Wait,blocked_action.1,never,never);
+    let retry = scheduler_wait(0, 1, after_block.1);
+    assert(after_block == (None, true) && retry == Some(false));
+    let launched = claim_effect(Claim::Start,false,never,|| -> (r:Option<u8>) ensures r.is_none(), { None });
+    assert(launched == (None, true));
     let held = finish_or_hold(2u8,true,|s:u8| -> (r:Result<(),String>) requires false, { Ok(()) });
     assert(waiting_action == (None,false) && blocked_action == (Some(3u8),true));
     assert(held == Ok::<_,String>(Some(2u8)));
