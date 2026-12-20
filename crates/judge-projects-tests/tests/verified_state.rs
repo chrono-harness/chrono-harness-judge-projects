@@ -50,7 +50,8 @@ fn native_registration_rejects_missing_or_stale_inputs() {
     use state::registration::{platform_selector, query_filemap, merge_processes};
     let old = platform_selector(Some("chrono-git-configs/v3"));
     let other = platform_selector(None);
-    assert(old && !other);
+    let current = platform_selector(Some("chrono-git-configs/v1"));
+    assert(current && !old && !other);
     let changed_image = query_filemap(Some("other"), "actual",
         || -> (r:Result<(),String>) requires false, { Ok(()) });
     assert(changed_image.is_err());
@@ -371,7 +372,7 @@ fn recorded_runner_image_requires_independent_target_and_original_pin() {
     let wrong_pin = retained_runner_image(false, true, Some(actual), actual, Some(changed), digest);
     let other_entry = retained_runner_image(false, false, Some(actual), actual, Some(digest), digest);
     let conflicting = retained_runner_image(true, false, Some(elsewhere), actual, Some(digest), digest);
-    assert(alias && old_good && !missing && !unpinned && !bad_image && !wrong_pin && !other_entry && !conflicting);
+    assert(alias && old_good && !missing && unpinned && !bad_image && !wrong_pin && !other_entry && !conflicting);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -408,6 +409,8 @@ fn collector_binds_manifest_header_pins_sources_and_unit_plan(valid: &str, other
     let source = source_bound(Some(valid),Some(valid),Some(valid),valid,valid,valid);
     assert(header && !wrong_tree && !missing && !wrong_source && source);
     let observed = tool_input(Some(valid),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
+    let unpinned = tool_input(None,|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
+    assert(unpinned);
     let bad_file = tool_input(Some(valid),|| -> (r:Option<&str>) ensures r == Some(other) { Some(other) },valid);
     let bad_declaration = tool_input(Some(other),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
     assert(observed && !bad_file && !bad_declaration);
