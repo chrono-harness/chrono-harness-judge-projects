@@ -1187,10 +1187,10 @@ fn original_checkout_rejects_untracked_and_hidden_changes() {
     let empty = state::hidden_index(&[]);
     assert(skip && lower && !ordinary && !empty);
     let ok = state::unchanged_checkout("c", "c", 0, None, None);
-    let tracked = state::unchanged_checkout("c", "c", 1, None, None);
+    let modified = state::unchanged_checkout("c", "c", 1, None, None);
     let untracked = state::unchanged_checkout("c", "c", 0, hit, None);
     let hidden = state::unchanged_checkout("c", "c", 0, None, hit);
-    assert(ok.is_ok() && tracked.is_err() && untracked.is_err() && hidden.is_err());
+    assert(ok.is_ok() && modified.is_err() && untracked.is_err() && hidden.is_err());
 }
 
 #[cfg(verus_keep_ghost)]

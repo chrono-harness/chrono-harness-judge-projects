@@ -102,12 +102,12 @@ pub fn hidden_index(tag: &[u8]) -> (hidden: bool)
     (b'a' <= first && first <= b'z') || (tag.len() == 1 && first == b'S')
 }
 
-pub fn unchanged_checkout(head: &str, candidate: &str, tracked: usize,
+pub fn unchanged_checkout(head: &str, candidate: &str, tracked_count: usize,
     unregistered: Option<usize>, hidden: Option<usize>) -> (out: Result<(), &'static str>)
-    ensures out.is_ok() == (head@ == candidate@ && tracked == 0 && unregistered.is_none() && hidden.is_none()),
+    ensures out.is_ok() == (head@ == candidate@ && tracked_count == 0 && unregistered.is_none() && hidden.is_none()),
         out matches Err(e) ==> e@ == "E_SNAPSHOT_DIRTY: operation changed candidate inputs"@,
 {
-    if head != candidate || tracked != 0 || unregistered.is_some() || hidden.is_some() {
+    if head != candidate || tracked_count != 0 || unregistered.is_some() || hidden.is_some() {
         return Err("E_SNAPSHOT_DIRTY: operation changed candidate inputs");
     }
     Ok(())
