@@ -483,7 +483,7 @@ fn retained_requirements_only_bind_operations_using_the_declared_tool() {
         operation("snapshot", "git"),
         operation("verify", "python"),
     ];
-    let mut query = json!({"tool":"original","root":"/unit","expected_version":null});
+    let mut query = json!({"tool":"original","root":"/unit"});
     let original = query.clone();
     let mut declaration = json!({"id":"python"});
     bind_tool_consumers(&mut query, &declaration, &operations);

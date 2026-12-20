@@ -12,24 +12,11 @@ use crate::verified_state::process_record;
 
 verus! {
 pub fn platform_selector(schema: Option<&str>) -> (select:bool)
-    ensures select == (schema matches Some(s) && (s@ == "chrono-git-configs/v1"@
-        || s@ == "chrono-git-configs/v2"@ || s@ == "chrono-git-configs/v3"@)),
+    ensures select == (schema matches Some(s) && s@ == "chrono-git-configs/v1"@),
 {
     match schema {
-        Some(s) => s == "chrono-git-configs/v1" || s == "chrono-git-configs/v2" || s == "chrono-git-configs/v3",
+        Some(s) => s == "chrono-git-configs/v1",
         None => false,
-    }
-}
-
-pub fn query_filemap<T,F>(expected: Option<&str>, actual: &str, query:F) -> (out:Result<T,String>)
-    where F:FnOnce() -> Result<T,String>,
-    requires (expected matches Some(s) && s@ == actual@) ==> query.requires(()),
-    ensures if expected matches Some(s) && s@ == actual@ { query.ensures((), out) }
-        else { out matches Err(e) && e@ == "E_COLLECTION_INPUT: local Filemap executable digest differs"@ },
-{
-    match expected {
-        Some(s) if s == actual => query(),
-        _ => Err("E_COLLECTION_INPUT: local Filemap executable digest differs".to_string()),
     }
 }
 
@@ -214,7 +201,7 @@ const ENTRY: &str = ".chrono-harness/config.json";
 /// Most hosts provide a standard installed runner. An explicitly installed custom path may
 /// itself be supplied by a native platform profile before that runner can read its full policy.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4ba11dc32185bb913e86bca4192366b79c7383c1ecbd70c472e9c0828ca051af Resolve platform JSON and Git binary identity via platform_selector, process_record and first_match.
+// verus-boundary 20cf080368fd61abb2621dffc20bebb8b2a292ef37bd31e647c43ab771714f4c Resolve a platform path with platform_selector and check each document component.
 fn declared_runtime(root: &Path) -> Result<PathBuf, String> {
     // verus-boundary 3b50f388781fbe67a31777f38dd3ebabdf0e7bdbb0425b02bd63f3edcedecf9e Read Unix path components with try_steps and lstat before opening the host JSON.
     fn document(root: &Path, name: &str) -> Result<Value, String> {
@@ -242,27 +229,18 @@ fn declared_runtime(root: &Path) -> Result<PathBuf, String> {
             .map_err(|e| e.to_string())
     }
     let config = document(root, ENTRY)?;
+    require_all(
+        &[config.get("schema").is_none() || platform_selector(config["schema"].as_str())],
+        "unsupported platform selector: use chrono-git-configs/v1",
+    )?;
     let selected = branch(
         platform_selector(config["schema"].as_str()),
         || -> Result<_, String> {
             let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
             let host = &config["platforms"][platform];
-            let path = process_record(host.as_str(), || -> Result<_, String> {
-                let program = host["program"]
-                    .as_str()
-                    .map(Path::new)
-                    .filter(|p| p.is_absolute())
-                    .ok_or("Git selector program required")?;
-                let hash = crate::wire::file_identity(program)?.0;
-                let rows = host["configurations"]
-                    .as_array()
-                    .map_or(&[][..], Vec::as_slice);
-                first_match(rows, |row| row["sha256"] == hash)
-                    .and_then(|i| rows[i]["path"].as_str())
-                    .ok_or_else(|| {
-                        "Git config selector has no registered executable identity".into()
-                    })
-            })?;
+            let path = host
+                .as_str()
+                .ok_or("platform configuration path required")?;
             document(root, path).map(Some)
         },
         || Ok(None),
@@ -363,7 +341,7 @@ impl Registry {
         Ok(view)
     }
 
-    // verus-boundary 043529f20873b78e61ce72f984a0ea05706764eda22b8dd669a8517b4b57c9cb Project the Filemap row, observed image and native-impact-v1 transport into first_match and query_filemap.
+    // verus-boundary eab836c61b0ad6aa7a0bccb749821fc74ed7f6a3aeb304c552bfb87bf8dc2c0b Resolve the Filemap command from first_match and request native-impact-v1.
     pub(crate) fn native_filemap_impact(
         &self,
         root: &Path,
@@ -380,17 +358,11 @@ impl Registry {
             binding["executable"].as_str().ok_or("Filemap executable")?,
             None,
         )?;
-        let result = query_filemap(
-            binding["sha256"].as_str(),
-            &crate::wire::file_identity(&path)?.0,
-            || {
-                query(
-                    root,
-                    &path,
-                    "native-impact-v1",
-                    &json!({"request":request,"native_request_id":native_request_id,"registration":native_view}),
-                )
-            },
+        let result: Value = query(
+            root,
+            &path,
+            "native-impact-v1",
+            &json!({"request":request,"native_request_id":native_request_id,"registration":native_view}),
         )?;
         result
             .get("impact")
