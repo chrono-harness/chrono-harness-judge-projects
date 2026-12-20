@@ -16,27 +16,25 @@ use crate::receipt::exact_observation_timeout;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
-pub fn route_program<'a>(tool: Option<Option<&'a str>>, judge: Option<(Option<&'a str>, Option<&'a str>)>, fallback: &'a str)
-    -> (out: Result<(&'a str, Option<&'a str>), &'static str>)
+pub fn route_program<'a>(tool: Option<Option<&'a str>>, judge: Option<Option<&'a str>>, fallback: &'a str)
+    -> (out: Result<(&'a str, bool), &'static str>)
     ensures match tool {
-        Some(Some(p)) => out == Ok::<_, &str>((p, None)),
+        Some(Some(p)) => out == Ok::<_, &str>((p, false)),
         Some(None) => out matches Err(e) && e@ == "missing routes tool program"@,
         None => match judge {
-            Some((Some(p),Some(hash))) => out == Ok::<_, &str>((p,Some(hash))),
-            Some((None,_)) => out matches Err(e) && e@ == "missing routes executable"@,
-            Some((Some(_),None)) => out matches Err(e) && e@ == "missing routes judge checksum"@,
-            None => out == Ok::<_, &str>((fallback, None)),
+            Some(Some(p)) => out == Ok::<_, &str>((p, true)),
+            Some(None) => out matches Err(e) && e@ == "missing routes executable"@,
+            None => out == Ok::<_, &str>((fallback, false)),
         },
     },
 {
     match tool {
-        Some(Some(p)) => Ok((p,None)),
+        Some(Some(p)) => Ok((p,false)),
         Some(None) => Err("missing routes tool program"),
         None => match judge {
-            Some((None,_)) => Err("missing routes executable"),
-            Some((Some(_),None)) => Err("missing routes judge checksum"),
-            Some((Some(p),hash)) => Ok((p,hash)),
-            None => Ok((fallback,None)),
+            Some(None) => Err("missing routes executable"),
+            Some(Some(p)) => Ok((p,true)),
+            None => Ok((fallback,false)),
         },
     }
 }
@@ -309,7 +307,7 @@ pub struct Routes<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Routes<'a> {
-    // verus-boundary e8712e1a8a6a7bed9d8c4337a9b69e3b45affa4650c1baee39b72d53da060693 Read registry JSON and PATH, resolve the route_program selection and pass the pinned image to bound.
+    // verus-boundary 5cc649d2cde244937d1d476db48944ab9a44a2f96b4b529683968d6d15eb51fe Read registry JSON and PATH, resolve the route_program selection and observe the selected image in bound.
     pub fn new(root: &'a Path, registry: &Registry, environment: &Value) -> Result<Self, String> {
         let name = "chrono-judge-routes";
         let tools = registry.config()["tools"]
@@ -320,19 +318,14 @@ impl<'a> Routes<'a> {
             .ok_or("missing registered judges")?;
         let tool = crate::pair_checks::first_match(tools, |row| row["id"] == name);
         let judge = crate::pair_checks::first_match(judges, |row| row["id"] == "routes");
-        let (program, expected) = route_program(
+        let (program, judge_path) = route_program(
             tool.map(|i| tools[i]["program"].as_str()),
-            judge.map(|i| {
-                (
-                    judges[i]["executable"].as_str(),
-                    judges[i]["sha256"].as_str(),
-                )
-            }),
+            judge.map(|i| judges[i]["executable"].as_str()),
             name,
         )?;
         let environment: BTreeMap<String, String> =
             serde_json::from_value(environment.clone()).map_err(|e| e.to_string())?;
-        let path = if expected.is_some() {
+        let path = if judge_path {
             root.join(program)
         } else {
             resolve_program(root, program, environment.get("PATH").map(String::as_str))?
@@ -342,7 +335,7 @@ impl<'a> Routes<'a> {
             root,
             registry.runner(root)?,
             &path,
-            expected,
+            None,
             environment,
             protocol["timeout_seconds"]
                 .as_u64()

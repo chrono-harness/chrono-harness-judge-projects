@@ -154,18 +154,15 @@ pub(crate) fn has_text(value: Option<&str>, expected: &str) -> (same: bool)
 /// The OS may report the worktree symlink as the running executable.
 pub(crate) fn retained_runner_image(
     existing_match: bool, same_registered_entry: bool, image: Option<&str>, resolved: &str,
-    configured_sha256: Option<&str>, process_sha256: &str,
 ) -> (valid: bool)
     ensures valid == match image {
         None => existing_match,
-        Some(target) => target@ == resolved@ && (existing_match ||
-            (same_registered_entry && field_text(configured_sha256) == Some(process_sha256@))),
+        Some(target) => target@ == resolved@ && (existing_match || same_registered_entry),
     },
 {
     match image {
         None => existing_match,
-        Some(target) => target == resolved && (existing_match ||
-            (same_registered_entry && has_text(configured_sha256, process_sha256))),
+        Some(target) => target == resolved && (existing_match || same_registered_entry),
     }
 }
 
@@ -287,17 +284,11 @@ pub(crate) fn report_identity(actual: [Option<&str>; 5], expected: UnitIdentity)
         && has_text(actual[4],expected.context)
 }
 
-/// Environment declaration and effective candidate file must both bind the same tool bytes.
-pub(crate) fn tool_input<'a,F: FnOnce() -> Option<&'a str>>(declaration: Option<&str>, candidate: F, digest: &str) -> (bound: bool)
-    requires field_text(declaration) == Some(digest@) ==> candidate.requires(()),
-    ensures field_text(declaration) != Some(digest@) ==> !bound,
-        field_text(declaration) == Some(digest@) ==>
-            exists|got: Option<&str>| #[trigger] candidate.ensures((),got) && bound == (field_text(got) == Some(digest@)),
+/// The current effective input must contain the executable observed by the unit.
+pub(crate) fn tool_input(present: bool, observed: Option<&str>, digest: &str) -> (bound: bool)
+    ensures bound == (present && field_text(observed) == Some(digest@)),
 {
-    if !has_text(declaration,digest) { return false; }
-    let got = candidate();
-    assert(candidate.ensures((),got));
-    has_text(got,digest)
+    present && has_text(observed, digest)
 }
 
 /// Only a tool outside the candidate and without a retained declaration can be a system command.
@@ -1022,7 +1013,7 @@ fn check_selected_coverage(
 /// observations retained by each unit; it never reconstructs or replays a
 /// process locally.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 769f875ee1c39ff81c3db45164df93684d1e0bc81432d35023a5bbd02f49751a Read, restage and persist transport JSON in try_steps order under admit_report_unit, reserve_report, executable_pins, successful_unit and required_units_present.
+// verus-boundary 6b7f28b0cdc1f02a3467885d2a56a9acb4bc8d75dd4c69c8c38f82926319f66f Read, restage and persist transport JSON in try_steps order under admit_report_unit, reserve_report, executable_pins, successful_unit and required_units_present.
 fn collect_reports(
     req: &Request,
     plan: &Execution,
@@ -1167,7 +1158,7 @@ fn collect_reports(
                 input
                     .artifacts
                     .as_ref()
-                    .filter(|_| registrations.config()["schema_version"] == 4),
+                    .filter(|_| registrations.config()["schema_version"] == 5),
                 |transport| {
                     originals.call::<()>(json!({"operation":"check-preparation","binding":report["request"]["observations"]["preparation"],"transport":transport}))
                 },
@@ -1365,7 +1356,7 @@ fn collect_reports(
 /// original coordinates; only typed endpoint and declaration projections are
 /// compared with the current collection request.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 258efff350733abcabd657e247f37f9200cf8bfa42a4242dd032077d688e7043 Adapt retained-judges, Routes, Registration and Filemap protocol fields to unit_projection, report_identity, unchanged_checkout, contribution, unit_plan_receipt, checked_process and require_all.
+// verus-boundary a58bc1594290502cea780284b9c0f8064878dfe7ee89f9eb54642d005ab85897 Adapt retained-judges, Routes, Registration and Filemap protocol fields to unit_projection, report_identity, unchanged_checkout, contribution, unit_plan_receipt, checked_process and require_all.
 fn validate_unit_report(
     originals: &mut runtime_session::Session,
     reader: &mut runtime_session::Session,
@@ -1429,16 +1420,11 @@ fn validate_unit_report(
     })?;
     let local_registry = registrations;
     let registrations = native_registry.as_ref().unwrap_or(local_registry);
-    let (expected_runner, expected_registry) = branch(
+    let expected_registry = branch(
         native.is_some(),
-        || {
-            let pinned = registrations.config()["runner"]["sha256"]
-                .as_str()
-                .ok_or("E_COLLECTION_INPUT: native runner digest missing")?;
-            Ok::<_, String>((pinned, &top_request.registries.digest))
-        },
-        || Ok((req.runner.sha256.as_str(), &req.registries.digest)),
-    )?;
+        || &top_request.registries.digest,
+        || &req.registries.digest,
+    );
     let summary_error = "E_COLLECTION_INPUT: original report/root/run/runner summary differs";
     require_all(
         &[
@@ -1477,29 +1463,32 @@ fn validate_unit_report(
                     .unwrap_or(".chrono-harness/state/"),
                 wire::digest(&top_request.observations["run"])?
             ),
-            top_request.runner.version == req.runner.version,
+            !top_request.runner.version.is_empty(),
         ],
         summary_error,
     )?;
     require_all(
         &[
-            report["runner"]["sha256"] == expected_runner,
-            top_request.runner.sha256 == expected_runner,
+            report["runner"] == json!(top_request.runner),
+            !top_request.runner.sha256.is_empty(),
             report["judge_sha256"].as_str().is_some(),
         ],
         "E_COLLECTION_INPUT",
     )
-    .map_err(|e| format!("{e}: executable pins differ: {unit}"))?;
+    .map_err(|e| format!("{e}: observed executable summary differs: {unit}"))?;
     let judges_cfg = registrations.judges()["judges"]
         .as_array()
         .ok_or("E_COLLECTION_INPUT: configured judges missing")?;
-    let pins: Vec<_> = judges_cfg
+    let observed: Vec<_> = records
         .iter()
-        .map(|j| json!({"id":j["id"],"sha256":j["sha256"]}))
+        .filter(|record| !record["process"].is_null())
+        .map(|record| json!({"id":record["id"],"sha256":record["process"]["sha256"]}))
         .collect();
-    let judge_pin = wire::digest(&pins)?;
-    require_all(&[report["judge_sha256"] == judge_pin], "E_COLLECTION_INPUT")
-        .map_err(|e| format!("{e}: configured judge pins differ: {unit}"))?;
+    require_all(
+        &[report["judge_sha256"] == wire::digest(&observed)?],
+        "E_COLLECTION_INPUT",
+    )
+    .map_err(|e| format!("{e}: observed judge processes differ: {unit}"))?;
     #[derive(Deserialize)]
     struct CheckedJudges {
         request: Request,
@@ -1964,7 +1953,7 @@ fn report_bytes(
 /// Validate the transported original context and declared input closure for
 /// both contributions and their finalized collector proof.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 99da90fd2687d4a3b5180af46a4b5bfcb18b1bc5c9e752d2ea9813fa40cc653a Transfer retained context, scope and preparation observations from Runner to require_all and process_observation before selecting original inputs.
+// verus-boundary a413bd0f11e0e90978c52ec51f404fdcafe8414d7705ad06280c5a23e371cfbf Transfer retained context, scope and preparation observations from Runner to require_all and process_observation before selecting original inputs.
 fn validate_retained_request_at(
     originals: &mut runtime_session::Session,
     req: &Request,
@@ -2004,7 +1993,7 @@ fn validate_retained_request_at(
         },
     )?;
     branch(
-        r.config()["schema_version"] == 4,
+        r.config()["schema_version"] == 5,
         || {
             let binding = &req.observations["preparation"];
             originals.call::<()>(json!({"operation":"check-preparation","binding":binding,"transport":transport,"artifacts":artifacts}))?;
@@ -2042,7 +2031,7 @@ fn validate_retained_request_at(
     )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6d0538fb0b4e154e056702d66937d649da6f99850a028d04de12708dfcdb5406 Supply the resolved Unix paths, launcher and executable image to runner_paths and retained_runner_image.
+// verus-boundary d8f8ba6180c01834bcdf207a5c091ec19849915fe4564fb7507219f423db603a Supply the resolved Unix paths, launcher and executable image to runner_paths and retained_runner_image.
 fn validate_original_entry(
     reader: &mut runtime_session::Session,
     req: &Request,
@@ -2084,15 +2073,13 @@ fn validate_original_entry(
             invocation == runner && executable == runner,
             image,
             resolved,
-            r.config()["runner"]["sha256"].as_str(),
-            &req.runner.sha256,
         )],
         "E_COLLECTION_INPUT: original runner invocation differs",
     )
     .map_err(String::from)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ed20f1e564707471aaeb9d9be10a9360866500fb16592bbbfc88074320618e88 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
+// verus-boundary d128d66d6df5c8c206de3a6953184544b385208e22b25f0384f4fd169b82d0b7 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
 fn validate_declared_tools(
     originals: &mut runtime_session::Session,
     plan: &Execution,
@@ -2123,7 +2110,7 @@ fn validate_declared_tools(
         let argv: Vec<String> =
             serde_json::from_value(d["version_argv"].clone()).map_err(|e| e.to_string())?;
         let mut query = json!({"tool":tool,"program":program,"version_argv":argv,
-            "environment":plan.environment,"root":plan.root,"expected_version":d["expected_version"]});
+            "environment":plan.environment,"root":plan.root});
         evidence_query::bind_tool_consumers(&mut query, d, &plan.operations);
         let checked = routes.query("retained-tool-v1", &query)?;
         require_all(&[has_text(checked["sha256"].as_str(), &tool.sha256)],"E_TOOL_BINDING: retained routes tool identity differs")?;
@@ -2132,12 +2119,8 @@ fn validate_declared_tools(
             .map(|index| {
                 let i = &inputs[index];
                 tool_input(
-                    i["sha256"].as_str(),
-                    || {
-                        effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]
-                                ["sha256"]
-                                .as_str()
-                    },
+                    i["presence"] == "present" && i.get("sha256").is_none() && i.get("length").is_none(),
+                    effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]["sha256"].as_str(),
                     &tool.sha256,
                 )
             });
