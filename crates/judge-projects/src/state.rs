@@ -6,6 +6,11 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn managed_output<T>(contract:bool, location:Option<T>, inside:bool) -> (managed:Option<T>)
+    ensures managed == if contract && inside { location } else { None },
+{
+    if contract && inside { location } else { None }
+}
 /// Admission for a declared compiler destination inside the shared run directory.
 pub fn owned_compiler_output(exact_name: bool, single_component: bool, canonical: bool) -> (owned: bool)
     ensures owned == (exact_name && single_component && canonical),
@@ -185,33 +190,39 @@ impl Run {
         })
     }
 
+    // verus-boundary 18e66b13ec5710c45a49c6f3a3fe5687f561c5edef825a501172dc5191f62f04 Submit Runner originals in try_steps order, preserve retained paths with process_record, and emit the all_terminal result.
     pub(crate) fn finish(self, results: &mut Results) -> Result<(), String> {
-        let mut originals = Vec::new();
-        let mut inputs = Vec::new();
-        for (index, row) in results
+        let rows: Vec<_> = results
             .executed
             .iter_mut()
             .chain(&mut results.blocked)
-            .enumerate()
-        {
-            let reference = match &row.original {
-                Some(original) => original.clone(),
-                None => self.original.write(
-                    &format!("undelivered-{index}.json"),
-                    &encoded(&self.original, row, None)?,
-                )?,
-            };
-            if row.original.is_some() {
-                inputs.push(
-                    reference["path"]
-                        .as_str()
-                        .ok_or("operation original path")?
-                        .to_owned(),
-                );
-            }
-            row.original = Some(reference.clone());
-            originals.push(reference);
-        }
+            .collect();
+        let count = rows.len();
+        let (_, originals, inputs) = verified_state::try_steps(
+            (rows, Vec::new(), Vec::new()),
+            count,
+            |(mut rows, mut originals, mut inputs), index| -> Result<_, String> {
+                let row = &mut *rows[index];
+                let reference = verified_state::process_record(row.original.clone(), || {
+                    self.original.write(
+                        &format!("undelivered-{index}.json"),
+                        &encoded(&self.original, row, None)?,
+                    )
+                })?;
+                verified_state::process_observation(row.original.as_ref(), |existing| {
+                    inputs.push(
+                        existing["path"]
+                            .as_str()
+                            .ok_or("operation original path")?
+                            .to_owned(),
+                    );
+                    Ok::<_, String>(())
+                })?;
+                row.original = Some(reference.clone());
+                originals.push(reference);
+                Ok((rows, originals, inputs))
+            },
+        )?;
         let observations = results
             .executed
             .iter()
@@ -246,6 +257,7 @@ pub(crate) struct Operation {
 
 #[cfg(not(verus_keep_ghost))]
 impl Operation {
+    // verus-boundary f107779858b388236000eabf311d5cb55c1f564947ba1af70e0f2599e464b94f Feed compiler path observations to managed_output, compiler_member and owned_compiler_output before acquiring the Runner lease.
     pub(crate) fn begin(
         plan: &Execution,
         index: usize,
@@ -257,38 +269,36 @@ impl Operation {
         let streams =
             ["stdout", "stderr", "launch.json"].map(|name| plan.root.join(&path).join(name));
         let op = &plan.operations[index];
-        let mut compiler_output = None;
-        if op.method.output_contract.is_some() {
-            if let Some(output) = op
-                .method
-                .argv
-                .get(10)
-                .filter(|output| std::path::Path::new(output).starts_with(run))
-            {
+        let output = op.method.argv.get(10);
+        let owned = managed_output(
+            op.method.output_contract.is_some(),
+            output,
+            output.is_some_and(|o| std::path::Path::new(o).starts_with(run)),
+        );
+        let compiler_output =
+            verified_state::process_observation(owned, |output| -> Result<_, String> {
                 let stem = format!("{run}/{}.", op.method.operation);
                 let owned_name = output
                     .strip_prefix(&stem)
                     .is_some_and(|suffix| compiler_member(&op.method.argv[0], suffix));
-                if !owned_compiler_output(
-                    owned_name,
-                    !op.method.operation.contains('/'),
-                    crate::commands::query(
-                        &plan.root,
-                        runner,
-                        "compiler-output-v1",
-                        &json!({"operation":"canonical","argv":op.method.argv}),
-                    )?,
-                ) {
-                    return Err(
-                        "compiler output in the run directory must belong to this operation".into(),
-                    );
-                }
+                verified_state::require_all(
+                    &[owned_compiler_output(
+                        owned_name,
+                        !op.method.operation.contains('/'),
+                        crate::commands::query(
+                            &plan.root,
+                            runner,
+                            "compiler-output-v1",
+                            &json!({"operation":"canonical","argv":op.method.argv}),
+                        )?,
+                    )],
+                    "compiler output in the run directory must belong to this operation",
+                )?;
                 let mut originals = Session::open(&plan.root, runner, "retained-artifacts-v1")?;
                 originals.call::<()>(json!({"operation":"check-artifact-path","path":output}))?;
                 originals.close()?;
-                compiler_output = Some(output.clone());
-            }
-        }
+                Ok(output.clone())
+            })?;
         let original = Original::begin(
             plan,
             path,

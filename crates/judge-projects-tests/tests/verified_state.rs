@@ -41,7 +41,8 @@ fn native_registration_rejects_missing_or_stale_inputs() {
     use state::evidence_query::{projected_job,native_binding,consumer};
     let same = projected_job(Some("unit"),Some("unit"));
     let different = projected_job(Some("unit"),Some("collect"));
-    assert(same.is_none() && different matches Some((s,d)) && s@ == "unit"@ && d@ == "collect"@);
+    assert(same.is_none());
+    assert(different matches Some((s,d)) && s@ == "unit"@ && d@ == "collect"@);
     let duplicate = native_binding(false,true,true,true,true,true,true,true,true,true,true,true);
     let git_mismatch = native_binding(true,true,true,true,true,true,true,true,true,true,true,false);
     let missing = consumer(None,"cc");
@@ -84,6 +85,10 @@ fn native_registration_rejects_missing_or_stale_inputs() {
 
 #[cfg(verus_keep_ghost)]
 fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
+    let outside = state::operation_io::managed_output(true,Some(5u8),false);
+    let unclaimed = state::operation_io::managed_output(false,Some(5u8),true);
+    let owned = state::operation_io::managed_output(true,Some(5u8),true);
+    assert(outside.is_none() && unclaimed.is_none() && owned == Some(5u8));
     use state::operation_claims::route_program;
     let wrong_tool = route_program(Some(None),Some((Some("p"),Some("hash"))),"default");
     let missing_hash = route_program(None,Some((Some("p"),None)),"default");

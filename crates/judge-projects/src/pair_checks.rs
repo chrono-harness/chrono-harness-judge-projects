@@ -417,23 +417,30 @@ pub(crate) fn registered_row<'a>(
 
 /// CI and full visit the same registry rows in declaration order.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5d3581902ac08c715a9eed3ed6b8e10f14d7cc37667780484f939473573be13c Supply registry arrays and the owner visitor to try_steps and selects_owner in declaration order.
 pub(crate) fn selected_pairs<'a>(
     registry: &'a Value,
     owners: &BTreeSet<String>,
     mut visit: impl FnMut(&'a [Value], &str, &str, &'a Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    for (rows, prefix, field) in [
+    let groups = [
         ("projects", "project", "test_project"),
         ("scripts", "script", "test_script"),
-    ] {
+    ];
+    crate::verified_state::try_steps(&mut visit, groups.len(), |visit, i| {
+        let (rows, prefix, field) = groups[i];
         let rows = registry[rows].as_array().unwrap();
-        for row in rows {
-            if selects_owner(owners, prefix, row["id"].as_str().unwrap()) {
-                visit(rows, prefix, field, row)?;
-            }
-        }
-    }
-    Ok(())
+        crate::verified_state::try_steps(visit, rows.len(), |visit, j| {
+            let row = &rows[j];
+            crate::verified_state::branch(
+                selects_owner(owners, prefix, row["id"].as_str().unwrap()),
+                || visit(rows, prefix, field, row),
+                || Ok(()),
+            )?;
+            Ok(visit)
+        })
+    })
+    .map(|_| ())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -522,6 +529,7 @@ pub(crate) fn dedicated_pair<'a>(
 
 /// Check the files and reciprocal pairs owned by definitions reached in the registered graph.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ec9cbf5edcdef6ec55d6a9644ba2bb0bb82399d78f180abb54735b69b11bc852 Decode Filemap rows for selected_pairs, owned_file, artifact_matches and require_all with native file observations.
 pub(crate) fn check<'a>(
     root: &Path,
     registry: &Value,
@@ -531,17 +539,17 @@ pub(crate) fn check<'a>(
     definitions: impl Fn(&str) -> Vec<&'a str>,
     tests_for_owner: &BTreeMap<&str, Vec<&str>>,
 ) -> Result<(), String> {
+    use crate::verified_state::{branch, first_match, process_observation, require_all, try_steps};
     let files = filemap["files"].as_array().unwrap();
     let registered = |path: &str, owner: &str| -> Result<(), String> {
-        if !owned_file(
-            registered_row(files, &["path", "owner"], &[path, owner], true).is_some(),
-            || root.join(path).is_file(),
-        ) {
-            return Err(format!(
-                "E_TEST_PAIR: missing/exclusive owner {owner}: {path}"
-            ));
-        }
-        Ok(())
+        require_all(
+            &[owned_file(
+                registered_row(files, &["path", "owner"], &[path, owner], true).is_some(),
+                || root.join(path).is_file(),
+            )],
+            "E_TEST_PAIR",
+        )
+        .map_err(|e| format!("{e}: missing/exclusive owner {owner}: {path}"))
     };
     let edge = |from: &str, kind: &str, to: &str| {
         registered_row(
@@ -561,71 +569,77 @@ pub(crate) fn check<'a>(
         let (production, test) = dedicated_pair(registry, collection, prefix, test_field, row)?;
         let prod_id = production["id"].as_str().unwrap();
         let test_id = test["id"].as_str().unwrap();
-        if !edge(
-            &format!("{prefix}:{prod_id}"),
-            "test-execution",
-            &format!("test:{test_id}"),
-        ) {
-            return Err("E_TEST_PAIR: missing explicit pair execution edge".into());
-        }
-        for identity in tests_for_owner
-            .get(format!("{prefix}:{test_id}").as_str())
-            .into_iter()
-            .flatten()
-        {
-            if !edge(&format!("{prefix}:{prod_id}"), "test-execution", identity) {
-                return Err(format!(
-                    "E_TEST_PAIR: missing explicit group execution edge {identity}"
-                ));
-            }
-        }
-        for member in [production, test] {
+        let producer = owner_key(prefix, prod_id);
+        require_all(
+            &[edge(
+                &producer,
+                "test-execution",
+                &owner_key("test", test_id),
+            )],
+            "E_TEST_PAIR: missing explicit pair execution edge",
+        )?;
+        let group = tests_for_owner
+            .get(owner_key(prefix, test_id).as_str())
+            .map_or(&[][..], Vec::as_slice);
+        try_steps((), group.len(), |(), i| {
+            require_all(
+                &[edge(&producer, "test-execution", group[i])],
+                "E_TEST_PAIR",
+            )
+            .map_err(|e| format!("{e}: missing explicit group execution edge {}", group[i]))
+        })?;
+        let members = [production, test];
+        try_steps((), members.len(), |(), i| -> Result<(), String> {
+            let member = members[i];
             let owner = member["id"].as_str().unwrap();
-            if prefix == "script" {
-                let path = member["path"].as_str().unwrap();
-                registered(path, owner)?;
-                if registered_row(collection, &["path"], &[path], true).is_none() {
-                    return Err("E_TEST_PAIR: shared script path".into());
-                }
-            }
-            // Legacy paths remain optional opaque owned inputs. No language parsing,
-            // ancestor discovery or inferred output directory belongs to this judge.
-            for field in ["manifest", "lockfile"] {
-                if let Some(path) = member[field].as_str() {
+            branch(
+                prefix == "script",
+                || {
+                    let path = member["path"].as_str().unwrap();
                     registered(path, owner)?;
-                }
-            }
+                    require_all(
+                        &[registered_row(collection, &["path"], &[path], true).is_some()],
+                        "E_TEST_PAIR: shared script path",
+                    )
+                    .map_err(String::from)
+                },
+                || Ok(()),
+            )?;
+            let fields = ["manifest", "lockfile"];
+            try_steps((), fields.len(), |(), k| {
+                process_observation(member[fields[k]].as_str(), |path| registered(path, owner))
+                    .map(|_| ())
+            })?;
             let owned: Vec<_> = files.iter().filter(|f| f["owner"] == owner).collect();
-            if owned.is_empty() {
-                return Err(format!(
-                    "E_TEST_PAIR: project {owner} has no registered files"
-                ));
-            }
-            for file in owned {
-                registered(file["path"].as_str().unwrap(), owner)?;
-            }
-            for artifact in artifacts.iter().filter(|a| a["owner"] == owner) {
-                let path = artifact["path"].as_str().unwrap();
-                if files.iter().any(|f| {
+            require_all(&[!owned.is_empty()], "E_TEST_PAIR")
+                .map_err(|e| format!("{e}: project {owner} has no registered files"))?;
+            try_steps((), owned.len(), |(), k| {
+                registered(owned[k]["path"].as_str().unwrap(), owner)
+            })?;
+            let outputs: Vec<_> = artifacts.iter().filter(|a| a["owner"] == owner).collect();
+            try_steps((), outputs.len(), |(), k| {
+                let path = outputs[k]["path"].as_str().unwrap();
+                let input = first_match(files, |f| {
                     artifact_matches(f["path"].as_str().unwrap().as_bytes(), path.as_bytes())
-                }) {
-                    return Err(format!(
-                        "E_TEST_PAIR: generated output contains registered input: {path}"
-                    ));
-                }
-                for other in artifacts.iter().filter(|a| a["owner"] != owner) {
-                    let other_path = other["path"].as_str().unwrap();
-                    if artifact_matches(path.as_bytes(), other_path.as_bytes())
-                        || artifact_matches(other_path.as_bytes(), path.as_bytes())
-                    {
-                        return Err(format!(
-                            "E_TEST_PAIR: overlapping registered outputs: {path}, {other_path}"
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
+                });
+                require_all(&[input.is_none()], "E_TEST_PAIR").map_err(|e| {
+                    format!("{e}: generated output contains registered input: {path}")
+                })?;
+                let overlap = first_match(artifacts, |a| {
+                    let other = a["path"].as_str().unwrap().as_bytes();
+                    a["owner"] != owner
+                        && (artifact_matches(path.as_bytes(), other)
+                            || artifact_matches(other, path.as_bytes()))
+                });
+                process_observation(overlap, |n| {
+                    Err::<(), String>(format!(
+                        "E_TEST_PAIR: overlapping registered outputs: {path}, {}",
+                        artifacts[n]["path"].as_str().unwrap()
+                    ))
+                })
+                .map(|_| ())
+            })
+        })
     })
 }
 
