@@ -9,14 +9,13 @@ mod scheduler;
 #[path = "../../judge-projects/src/verified_state.rs"]
 mod state;
 
-#[cfg(verus_keep_ghost)]
-use state::{execute_query, plan_trace};
 #[cfg(not(verus_keep_ghost))]
 use chrono_judge_projects::execute_query;
+#[cfg(verus_keep_ghost)]
+use state::{execute_query, plan_trace};
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
-
 
 #[cfg(verus_keep_ghost)]
 #[path = "proof_support/judge-routes/support/tool.rs"]
@@ -47,13 +46,13 @@ fn native_registration_rejects_missing_or_stale_inputs() {
     let git_mismatch = native_binding(true,true,true,true,true,true,true,true,true,true,true,false);
     let missing = consumer(None,"cc");
     assert(!duplicate && !git_mismatch && !missing);
-    use state::registration::{platform_selector, query_filemap, merge_processes};
+    use state::registration::{platform_selector, merge_processes};
     let old = platform_selector(Some("chrono-git-configs/v3"));
     let other = platform_selector(None);
-    assert(old && !other);
-    let changed_image = query_filemap(Some("other"), "actual",
-        || -> (r:Result<(),String>) requires false, { Ok(()) });
-    assert(changed_image.is_err());
+    let current = platform_selector(Some("chrono-git-configs/v1"));
+    assert(current && !old && !other);
+    let previous = platform_selector(Some("chrono-git-configs/v2"));
+    assert(!previous);
     let stale_rows = merge_processes(false,Some(1),Some(vec![1u8]));
     let missing_rows = merge_processes::<u8>(true,Some(0),None);
     let current_rows = merge_processes(true,Some(2),Some(vec![7u8]));
@@ -98,11 +97,13 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
     let owned = state::operation_io::managed_output(true,Some(5u8),true);
     assert(outside.is_none() && unclaimed.is_none() && owned == Some(5u8));
     use state::operation_claims::route_program;
-    let wrong_tool = route_program(Some(None),Some((Some("p"),Some("hash"))),"default");
-    let missing_hash = route_program(None,Some((Some("p"),None)),"default");
-    let preferred = route_program(Some(Some("tool")),Some((Some("judge"),None)),"default");
-    assert(wrong_tool.is_err() && missing_hash.is_err());
-    assert(preferred matches Ok((p,None)) && p@ == "tool"@);
+    let wrong_tool = route_program(Some(None),Some(Some("p")),"default");
+    let missing_path = route_program(None,Some(None),"default");
+    let registered = route_program(None,Some(Some("p")),"default");
+    let preferred = route_program(Some(Some("tool")),Some(Some("judge")),"default");
+    assert(wrong_tool.is_err() && missing_path.is_err());
+    assert(registered matches Ok((p,true)) && p@ == "p"@);
+    assert(preferred matches Ok((p,false)) && p@ == "tool"@);
     let invalid = execute_query::run_plan(1u8, Some(Err::<u8,&str>("bad")),
         |v:u8| -> (r:u8) requires false, { v },
         |v:u8, l:u8| -> (r:(u8,Option<String>)) requires false, { (v,None) });
@@ -355,23 +356,18 @@ fn registry_pairs_keep_first_match_exclusivity_and_literal_prefix<T: state::pair
 }
 
 #[cfg(verus_keep_ghost)]
-fn recorded_runner_image_requires_independent_target_and_original_pin() {
+fn recorded_runner_image_requires_original_target_and_launcher() {
     use state::project_dispatch::retained_runner_image;
     let actual = "/installed/chrono-harness";
     let elsewhere = "/other/chrono-harness";
-    let digest = "a";
-    let changed = "b";
-    proof { reveal_strlit("/installed/chrono-harness"); reveal_strlit("/other/chrono-harness");
-        reveal_strlit("a"); reveal_strlit("b"); }
-    let alias = retained_runner_image(false, true, Some(actual), actual, Some(digest), digest);
-    let old_good = retained_runner_image(true, false, None, actual, None, digest);
-    let missing = retained_runner_image(false, true, None, actual, Some(digest), digest);
-    let unpinned = retained_runner_image(false, true, Some(actual), actual, None, digest);
-    let bad_image = retained_runner_image(false, true, Some(elsewhere), actual, Some(digest), digest);
-    let wrong_pin = retained_runner_image(false, true, Some(actual), actual, Some(changed), digest);
-    let other_entry = retained_runner_image(false, false, Some(actual), actual, Some(digest), digest);
-    let conflicting = retained_runner_image(true, false, Some(elsewhere), actual, Some(digest), digest);
-    assert(alias && old_good && !missing && !unpinned && !bad_image && !wrong_pin && !other_entry && !conflicting);
+    proof { reveal_strlit("/installed/chrono-harness"); reveal_strlit("/other/chrono-harness"); }
+    let alias = retained_runner_image(false, true, Some(actual), actual);
+    let direct = retained_runner_image(true, false, None, actual);
+    let missing = retained_runner_image(false, true, None, actual);
+    let bad_image = retained_runner_image(false, true, Some(elsewhere), actual);
+    let other_entry = retained_runner_image(false, false, Some(actual), actual);
+    let conflicting = retained_runner_image(true, false, Some(elsewhere), actual);
+    assert(alias && direct && !missing && !bad_image && !other_entry && !conflicting);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -407,10 +403,11 @@ fn collector_binds_manifest_header_pins_sources_and_unit_plan(valid: &str, other
     let wrong_source = source_bound(Some(valid),Some(valid),Some(other),valid,valid,valid);
     let source = source_bound(Some(valid),Some(valid),Some(valid),valid,valid,valid);
     assert(header && !wrong_tree && !missing && !wrong_source && source);
-    let observed = tool_input(Some(valid),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
-    let bad_file = tool_input(Some(valid),|| -> (r:Option<&str>) ensures r == Some(other) { Some(other) },valid);
-    let bad_declaration = tool_input(Some(other),|| -> (r:Option<&str>) ensures r == Some(valid) { Some(valid) },valid);
-    assert(observed && !bad_file && !bad_declaration);
+    let observed = tool_input(true, Some(valid), valid);
+    let changed = tool_input(true, Some(other), valid);
+    let missing = tool_input(true, None, valid);
+    let absent = tool_input(false, Some(valid), valid);
+    assert(observed && !changed && !missing && !absent);
     let system = admit_collected_tool(None,None,true);
     let retained_mismatch = admit_collected_tool(Some(false),Some(true),true);
     let candidate_mismatch = admit_collected_tool(None,Some(false),true);

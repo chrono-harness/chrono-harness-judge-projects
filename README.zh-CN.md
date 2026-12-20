@@ -44,7 +44,7 @@ jq '{registry: ., owners: ["project:judge-projects"]}' .chrono-harness/projects.
 
 ### 汇总原生单元
 
-跨平台 CI 汇总从已登记的采集回执取得单元、作业、报告和输入对，再核对原平台的固定工具。首次汇总与 `check-collection-v1` 复验都需要 Registration 的 `native-unit-view-v1` 和 Filemap 的 `native-impact-v1`。使用原生采集的集合按平台保存工具，例如可分别在 `tools["linux-x86_64"]["bash"]` 与 `tools["macos-aarch64"]["bash"]` 查到该次作业实际执行的摘要。[跨平台验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163)
+跨平台 CI 汇总从已登记的采集回执取得单元、作业、报告和输入对，再核对原平台的工具观察。v5 配置只定位程序。收集器即使使用另一构建，也要按单元原始请求和实际执行记录核验 Runner 与判官摘要。首次汇总与 `check-collection-v1` 复验都需要 Registration 的 `native-unit-view-v1` 和 Filemap 的 `native-impact-v1`。使用原生采集的集合按平台保存工具，例如可分别在 `tools["linux-x86_64"]["bash"]` 与 `tools["macos-aarch64"]["bash"]` 查到该次作业实际执行的摘要。[跨平台验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163)
 
 同平台 CI 组合多个作业时，scoped Filemap 报告包含完整登记清单的摘要。Projects 核实各作业的组合回执后，向 Registration 的 `project-evidence-v1` 请求原作业视图，再由 Filemap 的 `native-impact-v1` 重算完整摘要和受影响记录。[书库验收](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/167)
 

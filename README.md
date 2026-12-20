@@ -47,7 +47,7 @@ Workflow uses these two commands. Each reads one JSON object on stdin. Errors go
 
 ### Collect native units
 
-Registered collection receipts bind units, jobs, reports and input pairs. Both initial aggregation and reverification use Registration’s `native-unit-view-v1` and Filemap’s `native-impact-v1` to check the original platform tools. Look up actual job digests separately in `tools["linux-x86_64"]["bash"]` and `tools["macos-aarch64"]["bash"]`. See [cross-platform acceptance](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163).
+Registered collection receipts bind units, jobs, reports and input pairs. Both initial aggregation and reverification use Registration’s `native-unit-view-v1` and Filemap’s `native-impact-v1` to check the original platform tools. With config v5, a declaration locates the program. Compare runner and judge summaries against the original request and executed processes, including when the collector runs a different build. Look up actual job digests separately in `tools["linux-x86_64"]["bash"]` and `tools["macos-aarch64"]["bash"]`. See [cross-platform acceptance](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/163).
 
 For multiple jobs on one platform, scoped Filemap reports include a digest of the complete inventory. After checking combined receipts, Projects obtains each original job view from Registration’s `project-evidence-v1`. Filemap’s `native-impact-v1` recomputes the full digest and affected records. See [acceptance evidence](https://github.com/chrono-harness/chrono-harness-judge-projects/issues/167).
 
