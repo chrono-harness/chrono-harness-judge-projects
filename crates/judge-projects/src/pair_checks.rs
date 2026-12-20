@@ -17,6 +17,122 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+/// Require every supplied observation, in particular before accepting retained evidence.
+pub fn require_all<'a>(facts: &[bool], error: &'a str) -> (out: Result<(), &'a str>)
+    ensures out.is_ok() == (forall|i:int| 0 <= i < facts.len() ==> #[trigger] facts[i]),
+        out.is_err() ==> out == Err::<(), &str>(error),
+{
+    let mut i = 0;
+    while i < facts.len()
+        invariant i <= facts.len(), forall|j:int| 0 <= j < i ==> #[trigger] facts[j],
+        decreases facts.len() - i,
+    {
+        if !facts[i] { assert(!facts[i as int]); return Err(error); }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Choose the single permitted effect without evaluating the other branch.
+pub fn branch<T,F,G>(condition: bool, yes: F, no: G) -> (out: T)
+    where F: FnOnce() -> T, G: FnOnce() -> T,
+    requires condition ==> yes.requires(()), !condition ==> no.requires(()),
+    ensures if condition { yes.ensures((),out) } else { no.ensures((),out) },
+{
+    if condition { yes() } else { no() }
+}
+#[verifier::prophetic]
+pub open spec fn completed_steps<S, E, F: Fn(S, usize) -> Result<S, E>>(
+    step: F, start: S, states: Seq<S>,
+) -> bool {
+    states.len() > 0 && states[0] == start
+        && forall|i: usize| i + 1 < states.len() ==> #[trigger]
+            step.ensures((states[i as int], i), Ok(states[i + 1]))
+}
+
+/// Thread one state through each registered position. No later effect can replace the first error.
+pub fn try_steps<S, E, F>(start: S, count: usize, step: F) -> (out: Result<S, E>)
+    where F: Fn(S, usize) -> Result<S, E>,
+    requires forall|state: S, i: usize| i < count ==> #[trigger] step.requires((state, i)),
+    ensures exists|states: Seq<S>| #[trigger] completed_steps(step, start, states)
+        && match out {
+            Ok(last) => states.len() == count + 1 && states.last() == last,
+            Err(error) => states.len() <= count
+                && step.ensures((states.last(), (states.len() - 1) as usize), Err(error)),
+        },
+{
+    let mut state = start;
+    let ghost mut states = seq![start];
+    let mut index = 0;
+    while index < count
+        invariant index <= count, states.len() == index + 1, states.last() == state,
+            completed_steps(step, start, states),
+            forall|s: S, i: usize| i < count ==> #[trigger] step.requires((s, i)),
+        decreases count - index,
+    {
+        let next = step(state, index);
+        assert(step.ensures((state, index), next));
+        match next {
+            Err(error) => {
+                assert(completed_steps(step, start, states));
+                return Err(error);
+            }
+            Ok(value) => {
+                proof {
+                    let extended = states.push(value);
+                    assert forall|i: usize| i + 1 < extended.len() implies #[trigger]
+                        step.ensures((extended[i as int], i), Ok(extended[i + 1])) by {
+                        if i < index { assert(step.ensures((states[i as int], i), Ok(states[i + 1]))); }
+                    }
+                    states = extended;
+                }
+                state = value;
+            }
+        }
+        index += 1;
+    }
+    assert(completed_steps(step, start, states));
+    Ok(state)
+}
+
+/// Walk the actual slice in order and retain the index of the first positive observation.
+pub fn first_match<'a, T, F>(rows: &'a [T], matches_row: F) -> (found: Option<usize>)
+    where F: Fn(&'a T) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==> #[trigger] matches_row.requires((&rows[i],)),
+    ensures match found {
+        Some(i) => i < rows.len() && matches_row.ensures((&rows[i as int],), true)
+            && forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
+        None => forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.ensures((&rows[j],), false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.requires((&rows[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
+        decreases rows.len() - i,
+    {
+        if matches_row(&rows[i]) { return Some(i); }
+        i += 1;
+    }
+    None
+}
+
+pub fn process_observation<R, T, E, F>(receipt: Option<R>, observe: F) -> (out: Result<Option<T>, E>)
+    where F: FnOnce(R) -> Result<T, E>,
+    requires forall|r: R| receipt == Some(r) ==> #[trigger] observe.requires((r,)),
+    ensures match receipt {
+        None => out == Ok::<Option<T>, E>(None),
+        Some(r) => exists|result: Result<T, E>| #[trigger] observe.ensures((r,), result)
+            && out == match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) },
+    },
+{
+    let Some(r) = receipt else { return Ok(None); };
+    let result = observe(r);
+    assert(observe.ensures((r,), result));
+    match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) }
+}
+
 pub(crate) fn link_field(forward: bool, field: &str) -> (key: &str)
     ensures key@ == if forward { field@ } else { "tests_for"@ },
 {
@@ -417,7 +533,7 @@ pub(crate) fn registered_row<'a>(
 
 /// CI and full visit the same registry rows in declaration order.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5d3581902ac08c715a9eed3ed6b8e10f14d7cc37667780484f939473573be13c Supply registry arrays and the owner visitor to try_steps and selects_owner in declaration order.
+// verus-boundary 6d90d1fd5eef77e0749894fbdfa171869ebe2814e69015aac946f208773fc8d9 Supply registry arrays and the owner visitor to try_steps and selects_owner in declaration order.
 pub(crate) fn selected_pairs<'a>(
     registry: &'a Value,
     owners: &BTreeSet<String>,
@@ -427,12 +543,12 @@ pub(crate) fn selected_pairs<'a>(
         ("projects", "project", "test_project"),
         ("scripts", "script", "test_script"),
     ];
-    crate::verified_state::try_steps(&mut visit, groups.len(), |visit, i| {
+    try_steps(&mut visit, groups.len(), |visit, i| {
         let (rows, prefix, field) = groups[i];
         let rows = registry[rows].as_array().unwrap();
-        crate::verified_state::try_steps(visit, rows.len(), |visit, j| {
+        try_steps(visit, rows.len(), |visit, j| {
             let row = &rows[j];
-            crate::verified_state::branch(
+            branch(
                 selects_owner(owners, prefix, row["id"].as_str().unwrap()),
                 || visit(rows, prefix, field, row),
                 || Ok(()),
@@ -529,7 +645,7 @@ pub(crate) fn dedicated_pair<'a>(
 
 /// Check the files and reciprocal pairs owned by definitions reached in the registered graph.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ec9cbf5edcdef6ec55d6a9644ba2bb0bb82399d78f180abb54735b69b11bc852 Decode Filemap rows for selected_pairs, owned_file, artifact_matches and require_all with native file observations.
+// verus-boundary 25710616a8363404e523ea09ffcaa6296c690a9ce42e7ac111d0b686194b6ef8 Decode Filemap rows for selected_pairs, owned_file, artifact_matches and require_all with native file observations.
 pub(crate) fn check<'a>(
     root: &Path,
     registry: &Value,
@@ -539,7 +655,6 @@ pub(crate) fn check<'a>(
     definitions: impl Fn(&str) -> Vec<&'a str>,
     tests_for_owner: &BTreeMap<&str, Vec<&str>>,
 ) -> Result<(), String> {
-    use crate::verified_state::{branch, first_match, process_observation, require_all, try_steps};
     let files = filemap["files"].as_array().unwrap();
     let registered = |path: &str, owner: &str| -> Result<(), String> {
         require_all(

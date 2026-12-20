@@ -1,8 +1,5 @@
 #[path = "../../judge-projects/src/pair_checks.rs"]
 mod pair_checks;
-#[cfg(not(verus_keep_ghost))]
-#[path = "../../judge-projects/src/verified_state.rs"]
-mod verified_state;
 #[path = "../../judge-projects/src/verified_languages.rs"]
 mod verified_languages;
 use serde_json::{Value, json};

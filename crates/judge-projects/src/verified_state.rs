@@ -70,107 +70,12 @@ use vstd::std_specs::iter::IteratorSpec;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
+#[cfg(verus_keep_ghost)]
+pub use self::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
+#[cfg(not(verus_keep_ghost))]
+pub use crate::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
+
 verus! {
-/// Require every supplied observation, in particular before accepting retained evidence.
-pub fn require_all<'a>(facts: &[bool], error: &'a str) -> (out: Result<(), &'a str>)
-    ensures out.is_ok() == (forall|i:int| 0 <= i < facts.len() ==> #[trigger] facts[i]),
-        out.is_err() ==> out == Err::<(), &str>(error),
-{
-    let mut i = 0;
-    while i < facts.len()
-        invariant i <= facts.len(), forall|j:int| 0 <= j < i ==> #[trigger] facts[j],
-        decreases facts.len() - i,
-    {
-        if !facts[i] { assert(!facts[i as int]); return Err(error); }
-        i += 1;
-    }
-    Ok(())
-}
-
-/// Choose the single permitted effect without evaluating the other branch.
-pub fn branch<T,F,G>(condition: bool, yes: F, no: G) -> (out: T)
-    where F: FnOnce() -> T, G: FnOnce() -> T,
-    requires condition ==> yes.requires(()), !condition ==> no.requires(()),
-    ensures if condition { yes.ensures((),out) } else { no.ensures((),out) },
-{
-    if condition { yes() } else { no() }
-}
-#[verifier::prophetic]
-pub open spec fn completed_steps<S, E, F: Fn(S, usize) -> Result<S, E>>(
-    step: F, start: S, states: Seq<S>,
-) -> bool {
-    states.len() > 0 && states[0] == start
-        && forall|i: usize| i + 1 < states.len() ==> #[trigger]
-            step.ensures((states[i as int], i), Ok(states[i + 1]))
-}
-
-/// Thread one state through each registered position. No later effect can replace the first error.
-pub fn try_steps<S, E, F>(start: S, count: usize, step: F) -> (out: Result<S, E>)
-    where F: Fn(S, usize) -> Result<S, E>,
-    requires forall|state: S, i: usize| i < count ==> #[trigger] step.requires((state, i)),
-    ensures exists|states: Seq<S>| #[trigger] completed_steps(step, start, states)
-        && match out {
-            Ok(last) => states.len() == count + 1 && states.last() == last,
-            Err(error) => states.len() <= count
-                && step.ensures((states.last(), (states.len() - 1) as usize), Err(error)),
-        },
-{
-    let mut state = start;
-    let ghost mut states = seq![start];
-    let mut index = 0;
-    while index < count
-        invariant index <= count, states.len() == index + 1, states.last() == state,
-            completed_steps(step, start, states),
-            forall|s: S, i: usize| i < count ==> #[trigger] step.requires((s, i)),
-        decreases count - index,
-    {
-        let next = step(state, index);
-        assert(step.ensures((state, index), next));
-        match next {
-            Err(error) => {
-                assert(completed_steps(step, start, states));
-                return Err(error);
-            }
-            Ok(value) => {
-                proof {
-                    let extended = states.push(value);
-                    assert forall|i: usize| i + 1 < extended.len() implies #[trigger]
-                        step.ensures((extended[i as int], i), Ok(extended[i + 1])) by {
-                        if i < index { assert(step.ensures((states[i as int], i), Ok(states[i + 1]))); }
-                    }
-                    states = extended;
-                }
-                state = value;
-            }
-        }
-        index += 1;
-    }
-    assert(completed_steps(step, start, states));
-    Ok(state)
-}
-
-/// Walk the actual slice in order and retain the index of the first positive observation.
-pub fn first_match<'a, T, F>(rows: &'a [T], matches_row: F) -> (found: Option<usize>)
-    where F: Fn(&'a T) -> bool,
-    requires forall|i: int| 0 <= i < rows.len() ==> #[trigger] matches_row.requires((&rows[i],)),
-    ensures match found {
-        Some(i) => i < rows.len() && matches_row.ensures((&rows[i as int],), true)
-            && forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
-        None => forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.ensures((&rows[j],), false),
-    },
-{
-    let mut i = 0;
-    while i < rows.len()
-        invariant i <= rows.len(),
-            forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.requires((&rows[j],)),
-            forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
-        decreases rows.len() - i,
-    {
-        if matches_row(&rows[i]) { return Some(i); }
-        i += 1;
-    }
-    None
-}
 
 pub fn hidden_index(tag: &[u8]) -> (hidden: bool)
     ensures hidden == (tag.len() > 0 && (97 <= tag@[0] <= 122 || (tag.len() == 1 && tag@[0] == 83))),
@@ -1058,21 +963,6 @@ pub fn release_originals<'a, A, D>(
             _ => None,
         }
     } else { None }
-}
-
-pub fn process_observation<R, T, E, F>(receipt: Option<R>, observe: F) -> (out: Result<Option<T>, E>)
-    where F: FnOnce(R) -> Result<T, E>,
-    requires forall|r: R| receipt == Some(r) ==> #[trigger] observe.requires((r,)),
-    ensures match receipt {
-        None => out == Ok::<Option<T>, E>(None),
-        Some(r) => exists|result: Result<T, E>| #[trigger] observe.ensures((r,), result)
-            && out == match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) },
-    },
-{
-    let Some(r) = receipt else { return Ok(None); };
-    let result = observe(r);
-    assert(observe.ensures((r,), result));
-    match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) }
 }
 
 pub fn process_record<T, E, F>(retained: Option<T>, compact: F) -> (out: Result<T, E>)
