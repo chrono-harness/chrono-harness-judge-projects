@@ -22,9 +22,9 @@ verus! {
 pub fn usage_locale<'a>(all: Option<&'a str>, messages: Option<&'a str>, lang: Option<&'a str>)
     -> (out: &'a str)
     ensures out@ == match all {
-        Some(v) if v@.len() > 0 => v@,
+        Some(v) if v@ != ""@ => v@,
         _ => match messages {
-            Some(v) if v@.len() > 0 => v@,
+            Some(v) if v@ != ""@ => v@,
             _ => match lang { Some(v) => v@, None => ""@ },
         },
     },
