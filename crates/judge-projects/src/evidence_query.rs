@@ -13,7 +13,181 @@ use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(not(verus_keep_ghost))]
+use crate::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
+
 verus! {
+pub fn projected_job<'a>(source: Option<&'a str>, destination: Option<&'a str>)
+    -> (out: Option<(&'a str,&'a str)>)
+    ensures out == match (source,destination) {
+        (Some(s),Some(d)) if s@ != d@ => Some((s,d)),
+        _ => None,
+    },
+{
+    match (source,destination) {
+        (Some(s),Some(d)) if s != d => Some((s,d)),
+        _ => None,
+    }
+}
+
+pub fn native_binding(unique:bool, context:bool, report:bool, transported:bool, same_transport:bool,
+    artifact:bool, scope:bool, ci:bool, job:bool, selected:bool, prepared:bool, git:bool)
+    -> (accepted:bool)
+    ensures accepted == (unique && context && report && transported && same_transport &&
+        artifact && scope && ci && job && selected && prepared && git),
+{
+    unique && context && report && transported && same_transport && artifact && scope &&
+        ci && job && selected && prepared && git
+}
+
+pub fn consumer(tool:Option<&str>, expected:&str) -> (selected:bool)
+    ensures selected == (tool matches Some(t) && t@ == expected@),
+{
+    match tool { Some(t) => t == expected, None => false }
+}
+pub(crate) fn ensure_session<T, E, F>(session: &mut Option<T>, open: F) -> (result: Result<(), E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires old(session).is_none() ==> open.requires(()),
+    ensures result.is_ok() == final(session).is_some(),
+        old(session).is_some() ==> *final(session) == *old(session),
+        old(session).is_none() ==> match result {
+            Ok(()) => *final(session) matches Some(value) && open.ensures((), Ok(value)),
+            Err(e) => open.ensures((), Err(e)),
+        },
+{
+    if session.is_some() { return Ok(()); }
+    let opened = open();
+    assert(open.ensures((), opened));
+    match opened {
+        Ok(value) => { *session = Some(value); Ok(()) }
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn receipt_section(name: &str) -> (selected: bool)
+    ensures selected == (name@ == "blocked"@ || name@ == "executed"@),
+{
+    name == "executed" || name == "blocked"
+}
+
+pub(crate) fn transform_receipt<T,E,F>(encoded: bool, transform: F) -> (result: Result<Option<T>, E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires encoded ==> transform.requires(()),
+    ensures if !encoded { result == Ok::<Option<T>, E>(None) }
+        else { exists|observed: Result<T, E>| #[trigger] transform.ensures((), observed)
+            && result == match observed { Ok(v) => Ok(Some(v)), Err(error) => Err(error) } },
+{
+    if !encoded { return Ok(None); }
+    let observed = transform();
+    assert(transform.ensures((), observed));
+    match observed { Ok(v) => Ok(Some(v)), Err(error) => Err(error) }
+}
+
+/// A preparation and a gather must identify the same two commits and manifest.
+pub(crate) struct GatherBinding {
+    pub input_schema: bool,
+    pub scope: bool,
+    pub base: bool,
+    pub candidate: bool,
+    pub gather_schema: bool,
+    pub no_error: bool,
+    pub stored: bool,
+    pub gathered: bool,
+    pub gather_base: bool,
+    pub gather_candidate: bool,
+    pub path: bool,
+    pub digest: bool,
+    pub original: bool,
+    pub original_digest: bool,
+    pub registered: bool,
+}
+
+pub(crate) fn gather_binding(b: GatherBinding) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (b.input_schema && b.scope && b.base && b.candidate && b.gather_schema
+        && b.no_error && b.stored && b.gathered && b.gather_base && b.gather_candidate && b.path
+        && b.digest && b.original && b.original_digest && b.registered),
+        out matches Err(e) ==> e@ ==
+            "E_COLLECTION_INPUT: native collection was produced for a different manifest or range"@,
+{
+    if !b.input_schema || !b.scope || !b.base || !b.candidate || !b.gather_schema
+        || !b.no_error || !b.stored || !b.gathered || !b.gather_base || !b.gather_candidate
+        || !b.path || !b.digest || !b.original || !b.original_digest || !b.registered {
+        return Err("E_COLLECTION_INPUT: native collection was produced for a different manifest or range");
+    }
+    Ok(())
+}
+
+/// An absent optional projection is distinct from an invalid one.
+pub(crate) fn projection<T, U, F>(input: Option<T>, load: F)
+    -> (out: Result<Option<U>, String>)
+    where F: FnOnce(T) -> Result<Option<U>, String>,
+    requires forall|v: T| input == Some(v) ==> #[trigger] load.requires((v,)),
+    ensures match input { None => out == Ok::<Option<U>, String>(None), Some(v) => load.ensures((v,), out) },
+{
+    match input { None => Ok(None), Some(v) => load(v) }
+}
+
+pub(crate) fn original_path<'a>(inventory: bool, path: Option<&'a str>, registered: bool)
+    -> (out: Result<&'a str, &'static str>)
+    ensures out.is_ok() == (inventory && path.is_some() && registered),
+        out matches Ok(p) ==> path == Some(p),
+        out matches Err(e) ==> e@ == if !inventory { "E_COLLECTION_INPUT: preparation originals missing"@ }
+            else if path.is_none() { "E_COLLECTION_INPUT: preparation original path missing"@ }
+            else { "E_COLLECTION_INPUT: unregistered preparation original"@ },
+{
+    if !inventory { return Err("E_COLLECTION_INPUT: preparation originals missing"); }
+    match path {
+        None => Err("E_COLLECTION_INPUT: preparation original path missing"),
+        Some(p) if registered => Ok(p),
+        Some(_) => Err("E_COLLECTION_INPUT: unregistered preparation original"),
+    }
+}
+
+pub(crate) fn decode_original<T, F>(expected: Option<&str>, observed: &str, decode: F)
+    -> (out: Result<T, String>)
+    where F: FnOnce() -> Result<T, String>,
+    requires (expected matches Some(s) && s@ == observed@) ==> decode.requires(()),
+    ensures if expected matches Some(s) && s@ == observed@ { decode.ensures((), out) }
+        else { out matches Err(e) && e@ == "E_COLLECTION_INPUT: preparation original digest differs"@ },
+{
+    match expected {
+        Some(s) if s == observed => decode(),
+        _ => Err("E_COLLECTION_INPUT: preparation original digest differs".to_string()),
+    }
+}
+
+pub(crate) fn unit_declarations(
+    platform_object: bool, platform_equal: bool, route_object: bool, route_equal: bool,
+) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (platform_object && platform_equal && route_object && route_equal),
+        out matches Err(message) ==> message@ == if platform_object && platform_equal {
+            "E_COLLECTION_INPUT: original route unit declaration differs"@
+        } else { "E_COLLECTION_INPUT: original platform unit declaration differs"@ },
+{
+    if !platform_object || !platform_equal {
+        return Err("E_COLLECTION_INPUT: original platform unit declaration differs");
+    }
+    if !route_object || !route_equal {
+        return Err("E_COLLECTION_INPUT: original route unit declaration differs");
+    }
+    Ok(())
+}
+
+pub(crate) fn unit_environment(present: bool, same: bool) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (present && same),
+        out matches Err(message) ==> message@ == if present {
+            "E_COLLECTION_INPUT: report environment differs from original unit entry"@
+        } else { "E_COLLECTION_INPUT: original unit environment missing"@ },
+{
+    if !present {
+        return Err("E_COLLECTION_INPUT: original unit environment missing");
+    }
+    if !same {
+        return Err("E_COLLECTION_INPUT: report environment differs from original unit entry");
+    }
+    Ok(())
+}
+
 /// A projection carries a unit job and its collecting job in that order.
 pub fn jobs_match(unit: Option<&str>, collector: Option<&str>, source: &str, destination: &str) -> (ok: bool)
     ensures ok == ((unit matches Some(u) && u@ == source@)
@@ -61,133 +235,150 @@ use std::{io::Read, path::Path};
 
 /// Routes replays feature checks against the original unit, including shared tools.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ebc2ac06391051ab30d4fe15fdddd5ccad1b594a70e099ec55c978d60a04155e Copy optional version requirements and serialize operation names selected by consumer.
 pub fn bind_tool_consumers(
     query: &mut Value,
     declaration: &Value,
     operations: &[crate::routes::Operation],
 ) {
-    if let Some(requirements) = declaration.get("version_requirements") {
+    declaration.get("version_requirements").map(|requirements| {
         query["version_requirements"] = requirements.clone();
         query["consumers"] = operations
             .iter()
-            .filter(|op| declaration["id"] == op.method.tool)
+            .filter(|op| consumer(declaration["id"].as_str(), &op.method.tool))
             .map(|op| json!(op.method.operation))
             .collect();
-    }
+    });
 }
 
 /// Compare the original platform declaration and the effective declaration used for the unit plan.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ca15b78eb1143a8a7d856bab1614b703a021aeb2782ec7aec54aa2be6ccaaa29 Supply serde_json object types and equality observations to unit_declarations.
 pub fn check_unit_declarations(
     original: &Value,
     platform: &Value,
     planned: &Value,
     collected: &Value,
 ) -> Result<(), String> {
-    if !original.is_object() || original != platform {
-        return Err("E_COLLECTION_INPUT: original platform unit declaration differs".into());
-    }
-    if !planned.is_object() || planned != collected {
-        return Err("E_COLLECTION_INPUT: original route unit declaration differs".into());
-    }
-    Ok(())
+    unit_declarations(
+        original.is_object(),
+        original == platform,
+        planned.is_object(),
+        planned == collected,
+    )
+    .map_err(String::from)
 }
 
 /// A unit and a collector can run in different jobs. Registration checks each
 /// entry against its own declarations and the retained candidate inputs.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d2565443f8d840076d5c963b897fbda5ffbf688709861c9b8c2863befd398cd0 Project the two environment objects into unit_environment.
 pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
-    let entry = report["request"]["observations"]["environment"]
-        .as_object()
-        .ok_or("E_COLLECTION_INPUT: original unit environment missing")?;
-    if report["environment"].as_object() != Some(entry) {
-        return Err(
-            "E_COLLECTION_INPUT: report environment differs from original unit entry".into(),
-        );
-    }
-    Ok(())
+    let entry = report["request"]["observations"]["environment"].as_object();
+    unit_environment(entry.is_some(), report["environment"].as_object() == entry)
+        .map_err(String::from)
 }
 
-/// Convert only the receipts in operation results. Other report and receipt fields are preserved.
+/// Keep the serde_json map's own order, including when a report has other fields.
 #[cfg(not(verus_keep_ghost))]
-fn receipts_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
-    result
+// verus-boundary 90f44016845d07493c728e0ac0ab2dca2d8cfdcd4ab2a4d09ddabaaaf7e834a3 Expose the serde_json sections selected by receipt_section to try_steps in original map and array order.
+fn map_receipts(
+    result: &mut Value,
+    transform: impl FnMut(&mut Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let sections: Vec<_> = result
         .as_object_mut()
         .into_iter()
         .flatten()
-        .filter(|(key, _)| key.as_str() == "executed" || key.as_str() == "blocked")
-        .flat_map(|(_, rows)| rows.as_array_mut().into_iter().flatten())
-        .filter_map(|row| row.get_mut("receipt").filter(|receipt| !receipt.is_null()))
+        .filter(|(key, _)| receipt_section(key))
+        .filter_map(|(_, rows)| rows.as_array_mut())
+        .collect();
+    let count = sections.len();
+    crate::pair_checks::try_steps(
+        (sections, transform),
+        count,
+        |(mut sections, transform), group| {
+            let rows = &mut sections[group];
+            let count = rows.len();
+            let (_, transform) = crate::pair_checks::try_steps(
+                (rows, transform),
+                count,
+                |(rows, mut transform), i| {
+                    let receipt = rows[i].get_mut("receipt").filter(|r| !r.is_null());
+                    receipt.map(&mut transform).transpose()?;
+                    Ok::<_, String>((rows, transform))
+                },
+            )?;
+            Ok::<_, String>((sections, transform))
+        },
+    )?;
+    Ok(())
 }
 
 /// Publish a self-contained result using the Runner's lossless process encoding.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9b517975003105124c9b04dce94e53cb51b0a2da86cd47049b47e7d2813563d6 Serialize the typed report and supply the process encoder to map_receipts.
 pub fn pack_results_with(
     results: &Results,
     mut compact: impl FnMut(Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let mut value = serde_json::to_value(results).map_err(|e| e.to_string())?;
-    for receipt in receipts_mut(&mut value) {
+    map_receipts(&mut value, |receipt| {
         let process = &mut receipt["process"];
         *process = compact(process.take())?;
-    }
+        Ok(())
+    })?;
     Ok(value)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ff19c9af7eb0ba21cc4d1308be93abcf07a5a8b3781b00ee6aee31764920cc83 Forward compact-process calls over the Runner session acquired by ensure_session.
 pub(crate) fn pack_results(root: &Path, runner: &Path, results: &Results) -> Result<Value, String> {
     let mut session = None;
     let value = pack_results_with(results, |process| {
-        let client = match &mut session {
-            Some(client) => client,
-            slot => slot.insert(crate::runtime_session::Session::open(
-                root,
-                runner,
-                "retained-artifacts-v1",
-            )?),
-        };
+        ensure_session(&mut session, || {
+            crate::runtime_session::Session::open(root, runner, "retained-artifacts-v1")
+        })?;
+        let client = session.as_mut().expect("session was opened");
         client.call(json!({"operation":"compact-process","process":process}))
     })?;
-    if let Some(session) = session {
-        session.close()?;
-    }
+    crate::pair_checks::process_observation(session, crate::runtime_session::Session::close)?;
     Ok(value)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 163a751d822a20bf3a50fa7e00c94cfe14aab4912edf104ed295855a730efa5f Pass the JSON encoding tag to transform_receipt and deserialize the expanded results.
 pub fn restore_results_with(
     mut value: Value,
     mut expand: impl FnMut(Value) -> Result<Value, String>,
 ) -> Result<Results, String> {
-    for receipt in receipts_mut(&mut value) {
-        if receipt["process"].get("encoding").is_some() {
-            *receipt = expand(receipt.take())?;
-        }
-    }
+    map_receipts(&mut value, |receipt| {
+        let encoded = receipt["process"].get("encoding").is_some();
+        let _ = transform_receipt(encoded, || expand(receipt.take()))?
+            .map(|expanded| *receipt = expanded);
+        Ok(())
+    })?;
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f593125400fad2e1aa5c8bc900940f35d826b8e7fd47cf12d1ec2f3be478ff2e Decode the report, supply the Runner expand-record session and encode the verified report_passed result.
 pub fn read_results(input: impl Read) -> Result<Value, String> {
     let value = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let mut session = None;
     let results = restore_results_with(value, |record| {
-        let client = match &mut session {
-            Some(client) => client,
-            slot => {
-                let root = std::env::current_dir().map_err(|e| e.to_string())?;
-                slot.insert(crate::runtime_session::Session::open(
-                    &root,
-                    &crate::host_runner(&root)?,
-                    "judge-evidence-v1",
-                )?)
-            }
-        };
+        ensure_session(&mut session, || {
+            let root = std::env::current_dir().map_err(|e| e.to_string())?;
+            crate::runtime_session::Session::open(
+                &root,
+                &crate::host_runner(&root)?,
+                "judge-evidence-v1",
+            )
+        })?;
+        let client = session.as_mut().expect("session was opened");
         client.call(json!({"operation":"expand-record","record":record}))
     })?;
-    if let Some(session) = session {
-        session.close()?;
-    }
+    crate::pair_checks::process_observation(session, crate::runtime_session::Session::close)?;
     Ok(json!({"passed":results.passed(),"results":results}))
 }
 
@@ -211,13 +402,15 @@ struct Collection {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1fb6835e5d0bd00dcf908d33cb468ffc042481a998bd309268500e58f441231d Supply live or retained request JSON and effective inputs to process_observation, require_all and verify_completion.
 pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
     let query: Collection = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let current = &query.request;
     current.validate_at(root, &crate::host_runner(root)?)?;
-    if current.candidate.root != root {
-        return Err("collection declaration root differs from current checkout".into());
-    }
+    require_all(
+        &[current.candidate.root == root],
+        "collection declaration root differs from current checkout",
+    )?;
     let mut reader = crate::git_reader::Reader::open(current)?;
     let registrations =
         crate::registration::views(current, &mut reader, &mut Default::default(), false)?;
@@ -227,30 +420,32 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
         &registrations.runner(root)?,
         "retained-artifacts-v1",
     )?;
-    let (request, artifacts) = if let Some(retained) = &query.retained {
-        let original = &retained.request;
-        let observed = validate_retained_request_at(
-            &mut originals,
-            original,
-            &registrations,
-            &retained.artifacts,
-            root,
-            None,
-            None,
-        )?;
-        if observed != query.effective_inputs {
-            return Err("collected producer retained inputs differ".into());
-        }
-        (
-            original,
-            Some(
-                originals
-                    .call(json!({"operation":"transport-map","artifacts":retained.artifacts}))?,
-            ),
-        )
-    } else {
-        (current, None)
-    };
+    let (request, artifacts) =
+        process_observation(query.retained.as_ref(), |retained| -> Result<_, String> {
+            let original = &retained.request;
+            let observed = validate_retained_request_at(
+                &mut originals,
+                original,
+                &registrations,
+                &retained.artifacts,
+                root,
+                None,
+                None,
+            )?;
+            require_all(
+                &[observed == query.effective_inputs],
+                "collected producer retained inputs differ",
+            )?;
+            Ok((
+                original,
+                Some(
+                    originals.call(
+                        json!({"operation":"transport-map","artifacts":retained.artifacts}),
+                    )?,
+                ),
+            ))
+        })?
+        .unwrap_or((current, None));
     verify_completion(
         &mut originals,
         request,
@@ -266,30 +461,30 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 27a5f28944f1b11ef80315b8d5e3bde673468f8ecac561deecf7deaae3f0fade Supply JSON membership and pathname observations to original_path, then read and decode through decode_original.
 fn preparation_original(
     prep: &Value,
     descriptor: &Value,
     read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Value, String> {
-    let originals = prep["originals"]
-        .as_array()
-        .ok_or("E_COLLECTION_INPUT: preparation originals missing")?;
-    let path = descriptor["path"]
-        .as_str()
-        .ok_or("E_COLLECTION_INPUT: preparation original path missing")?;
-    if !originals.contains(descriptor) {
-        return Err("E_COLLECTION_INPUT: unregistered preparation original".into());
-    }
+    let originals = prep["originals"].as_array();
+    let path = original_path(
+        originals.is_some(),
+        descriptor["path"].as_str(),
+        originals.is_some_and(|items| items.contains(descriptor)),
+    )?;
     let bytes = read(path)?;
-    if descriptor["sha256"] != crate::wire::sha256(&bytes) {
-        return Err("E_COLLECTION_INPUT: preparation original digest differs".into());
-    }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    decode_original(
+        descriptor["sha256"].as_str(),
+        &crate::wire::sha256(&bytes),
+        || serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+    )
 }
 
 /// Read the native job assignments retained by the registered CI input producer.
 /// Older and single-platform collections use their existing projection.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c9456d78c7cedf10ed8bd8bccda12d75c36d899c7e4e0c2d27a2248548d9d8a0 Project CI files into projection and gather_binding, with preparation_original supplying both checked JSON documents.
 pub fn native_collection_sources(
     observations: &Value,
     manifest_path: &str,
@@ -297,53 +492,51 @@ pub fn native_collection_sources(
     mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Option<Vec<Value>>, String> {
     let prep = &observations["preparation"]["result"];
-    if prep["source"] != "ci" {
-        return Ok(None);
-    }
-    let mut original = |descriptor: &Value| preparation_original(prep, descriptor, &mut read);
-    let evidence = &prep["evidence"];
-    let ci = original(&json!({"path":evidence["report_path"],"sha256":evidence["report_sha256"]}))?;
-    let Some(descriptor) = ci.get("gather") else {
-        return Ok(None);
-    };
-    let gather = original(descriptor)?;
-    let result = &gather["result"];
-    let Some(sources) = result.get("native_input_sources") else {
-        return Ok(None);
-    };
-    if ci["schema"] != "chrono-ci-inputs/v1"
-        || ci["scope"] != prep["scope"]
-        || ci["base"] != prep["base"]
-        || ci["candidate"] != prep["candidate"]
-        || gather["schema"] != "chrono-ci-gather/v1"
-        || !gather["error"].is_null()
-        || !gather["storage_error"].is_null()
-        || result["status"] != "gathered-unjudged"
-        || result["base"] != ci["base"]
-        || result["candidate"] != ci["candidate"]
-        || result["manifest_path"] != manifest_path
-        || result["manifest_sha256"] != manifest_sha256
-        || result["manifest_original"] != ci["manifest"]
-        || ci["manifest"]["sha256"] != manifest_sha256
-        || prep["originals"]
-            .as_array()
-            .is_none_or(|originals| !originals.contains(&ci["manifest"]))
-    {
-        return Err(
-            "E_COLLECTION_INPUT: native collection was produced for a different manifest or range"
-                .into(),
-        );
-    }
-    sources
-        .as_array()
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| "E_COLLECTION_INPUT: invalid native unit sources".into())
+    projection(
+        (prep["source"] == "ci").then_some(&prep["evidence"]),
+        |evidence| {
+            let mut original =
+                |descriptor: &Value| preparation_original(prep, descriptor, &mut read);
+            let report = json!({"path":evidence["report_path"],"sha256":evidence["report_sha256"]});
+            let ci = original(&report)?;
+            projection(ci.get("gather"), |descriptor| {
+                let gather = original(descriptor)?;
+                let result = &gather["result"];
+                projection(result.get("native_input_sources"), |sources| {
+                    gather_binding(GatherBinding {
+                        input_schema: ci["schema"] == "chrono-ci-inputs/v1",
+                        scope: ci["scope"] == prep["scope"],
+                        base: ci["base"] == prep["base"],
+                        candidate: ci["candidate"] == prep["candidate"],
+                        gather_schema: gather["schema"] == "chrono-ci-gather/v1",
+                        no_error: gather["error"].is_null(),
+                        stored: gather["storage_error"].is_null(),
+                        gathered: result["status"] == "gathered-unjudged",
+                        gather_base: result["base"] == ci["base"],
+                        gather_candidate: result["candidate"] == ci["candidate"],
+                        path: result["manifest_path"] == manifest_path,
+                        digest: result["manifest_sha256"] == manifest_sha256,
+                        original: result["manifest_original"] == ci["manifest"],
+                        original_digest: ci["manifest"]["sha256"] == manifest_sha256,
+                        registered: prep["originals"]
+                            .as_array()
+                            .is_some_and(|originals| originals.contains(&ci["manifest"])),
+                    })?;
+                    sources
+                        .as_array()
+                        .cloned()
+                        .map(Some)
+                        .ok_or_else(|| "E_COLLECTION_INPUT: invalid native unit sources".into())
+                })
+            })
+        },
+    )
 }
 
 /// Bind a unit's platform and job to its original report, transported input pair
 /// and immutable acquisition. Both the first collection and completed replay use this entry.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 15cc615bf4c671abd6faa18a7e416e32e8c7e8f5e0a9603fe3db0615f12c0d07 Decode preparation context and transport JSON and submit all acquisition observations to native_binding.
 pub fn native_unit_source<'a>(
     sources: &'a [Value],
     unit: &str,
@@ -353,8 +546,8 @@ pub fn native_unit_source<'a>(
     report: &Value,
 ) -> Result<&'a Value, String> {
     let error = "E_COLLECTION_INPUT: native unit source differs";
-    let mut matches = sources.iter().filter(|row| row["unit"] == unit);
-    let source = matches.next().ok_or(error)?;
+    let index = first_match(sources, |row| row["unit"] == unit).ok_or(error)?;
+    let source = &sources[index];
     let pair = &source["pair"];
     let digest = pair["sha256"]
         .as_str()
@@ -370,27 +563,31 @@ pub fn native_unit_source<'a>(
     let context_bytes =
         Vec::<u8>::deserialize(&prep["result"]["context"]["raw"]).map_err(|e| e.to_string())?;
     let context: Value = serde_json::from_slice(&context_bytes).map_err(|e| e.to_string())?;
-    if context["retained_inputs"] != path
-        || matches.next().is_some()
-        || source["report"] != json!({"path":report_path,"sha256":report_sha256})
-        || transport.is_null()
-        || source["transport"] != *transport
-        || report["artifacts"][path]["sha256"] != digest
-        || prep["result"]["scope"] != json!({"kind":"unit","unit":unit})
-        || prep["result"]["source"] != "ci"
-        || prep["environment"]["effective"]["GITHUB_JOB"] != crate::wire::sha256(job.as_bytes())
-        || source["selection"].is_null()
-        || source["selection"] != prep["selection"]
-        || source["selection"] != observations["git_facts"]["selection"]
-    {
-        return Err(format!("{error}: {unit}"));
-    }
+    require_all(
+        &[native_binding(
+            first_match(&sources[index + 1..], |row| row["unit"] == unit).is_none(),
+            context["retained_inputs"] == path,
+            source["report"] == json!({"path":report_path,"sha256":report_sha256}),
+            !transport.is_null(),
+            source["transport"] == *transport,
+            report["artifacts"][path]["sha256"] == digest,
+            prep["result"]["scope"] == json!({"kind":"unit","unit":unit}),
+            prep["result"]["source"] == "ci",
+            prep["environment"]["effective"]["GITHUB_JOB"] == crate::wire::sha256(job.as_bytes()),
+            !source["selection"].is_null(),
+            source["selection"] == prep["selection"],
+            source["selection"] == observations["git_facts"]["selection"],
+        )],
+        error,
+    )
+    .map_err(|e| format!("{e}: {unit}"))?;
     Ok(source)
 }
 
 /// Restore only a recorded CI acquisition-job projection. Registration validates
 /// the returned document's complete identity against the original unit report.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 732cfdf1a12ade6f4f568ff34833278c9ce926da25c1942d4807599664b61be6 Read composition originals and project the two endpoint environments through try_steps, jobs_match and require_all.
 pub fn composed_unit_inputs(
     collection: &Value,
     unit: &Value,
@@ -404,15 +601,24 @@ pub fn composed_unit_inputs(
     let preparation = &collection["preparation"]["result"];
     let mut original =
         |descriptor: &Value| preparation_original(preparation, descriptor, &mut read);
-    if preparation["source"] != "ci" || unit["preparation"]["result"]["source"] != "ci" {
-        return Err(error.into());
-    }
+    require_all(
+        &[
+            preparation["source"] == "ci",
+            unit["preparation"]["result"]["source"] == "ci",
+        ],
+        error,
+    )?;
     let evidence = &preparation["evidence"];
     let ci =
         original(&json!({"path":evidence["report_path"], "sha256":evidence["report_sha256"]}))?;
-    if ci["schema"] != "chrono-ci-inputs/v1" || ci["scope"] != preparation["scope"] {
-        return Err(format!("{error}: CI collection evidence differs"));
-    }
+    require_all(
+        &[
+            ci["schema"] == "chrono-ci-inputs/v1",
+            ci["scope"] == preparation["scope"],
+        ],
+        error,
+    )
+    .map_err(|e| format!("{e}: CI collection evidence differs"))?;
     let receipt = original(&ci["input_composition"])?;
     let pair_path = |observations: &Value| -> Result<String, String> {
         let prep = &observations["preparation"]["result"];
@@ -425,35 +631,46 @@ pub fn composed_unit_inputs(
     };
     let output_path = pair_path(collection)?;
     let output_bytes = read(&output_path)?;
-    if receipt["schema"] != "chrono-input-composition-result/v1"
-        || ci["base"] != preparation["base"]
-        || ci["candidate"] != preparation["candidate"]
-        || receipt["base"] != preparation["base"]
-        || receipt["candidate"] != preparation["candidate"]
-        || receipt["output"]
-            != json!({"path":output_path, "sha256":crate::wire::sha256(&output_bytes)})
-        || serde_json::from_slice::<Value>(&output_bytes).map_err(|e| e.to_string())?
-            != collection["retained"]
-    {
-        return Err(format!("{error}: composed endpoints or output differ"));
-    }
+    let mismatch = |e| format!("{e}: composed endpoints or output differ");
+    require_all(
+        &[
+            receipt["schema"] == "chrono-input-composition-result/v1",
+            ci["base"] == preparation["base"],
+            ci["candidate"] == preparation["candidate"],
+            receipt["base"] == preparation["base"],
+            receipt["candidate"] == preparation["candidate"],
+            receipt["output"]
+                == json!({"path":output_path, "sha256":crate::wire::sha256(&output_bytes)}),
+        ],
+        error,
+    )
+    .map_err(mismatch)?;
+    require_all(
+        &[
+            serde_json::from_slice::<Value>(&output_bytes).map_err(|e| e.to_string())?
+                == collection["retained"],
+        ],
+        error,
+    )
+    .map_err(mismatch)?;
     let source_path = pair_path(unit)?;
     let digest = unit_artifacts[&source_path]["sha256"]
         .as_str()
         .filter(|s| crate::wire::is_digest(s))
         .ok_or(error)?;
-    let mut sources = receipt["originals"]
-        .as_array()
-        .ok_or(error)?
-        .iter()
-        .filter(|record| record["unit_job"]["unit"] == name);
-    let source = sources.next().ok_or(error)?;
-    if sources.next().is_some()
-        || source["source"] != json!({"path":source_path, "sha256":digest})
-        || source["retained"]["sha256"] != source["source"]["sha256"]
-    {
-        return Err(format!("{error}: composed unit original differs"));
-    }
+    let sources = receipt["originals"].as_array().ok_or(error)?;
+    let belongs = |row: &Value| row["unit_job"]["unit"] == name;
+    let index = first_match(sources, belongs).ok_or(error)?;
+    let source = &sources[index];
+    require_all(
+        &[
+            first_match(&sources[index + 1..], belongs).is_none(),
+            source["source"] == json!({"path":source_path, "sha256":digest}),
+            source["retained"]["sha256"] == source["source"]["sha256"],
+        ],
+        error,
+    )
+    .map_err(|e| format!("{e}: composed unit original differs"))?;
     let job = source["unit_job"]["job"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -462,46 +679,69 @@ pub fn composed_unit_inputs(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or(error)?;
-    for (entry, identity) in [(unit, job), (collection, collector)] {
-        if entry["preparation"]["environment"]["effective"]["GITHUB_JOB"]
-            != crate::wire::sha256(identity.as_bytes())
-        {
-            return Err(format!("{error}: CI acquisition job differs"));
-        }
-    }
-    for endpoint in ["base", "candidate"] {
-        let unit_env = &unit["retained"][endpoint]["environment"];
-        let collected_env = &collection["retained"][endpoint]["environment"];
-        if unit_env.get("GITHUB_JOB") != collected_env.get("GITHUB_JOB") {
-            if !jobs_match(
-                unit_env["GITHUB_JOB"].as_str(),
-                collected_env["GITHUB_JOB"].as_str(),
-                job,
-                collector,
-            ) {
-                return Err(format!("{error}: retained job projection differs"));
-            }
-            for field in ["environment", "inherited"] {
-                let value = &mut expected["endpoints"][endpoint][field]["GITHUB_JOB"];
-                if *value != collector
-                    || observed["endpoints"][endpoint][field]["GITHUB_JOB"] != job
-                {
-                    return Err(format!("{error}: effective job projection differs"));
-                }
-                *value = json!(job);
-            }
-        }
-    }
+    let entries = [(unit, job), (collection, collector)];
+    try_steps((), entries.len(), |(), i| {
+        let (entry, identity) = entries[i];
+        require_all(
+            &[
+                entry["preparation"]["environment"]["effective"]["GITHUB_JOB"]
+                    == crate::wire::sha256(identity.as_bytes()),
+            ],
+            error,
+        )
+        .map_err(|e| format!("{e}: CI acquisition job differs"))
+    })?;
+    let sides = ["base", "candidate"];
+    try_steps(
+        &mut expected,
+        sides.len(),
+        |expected, i| -> Result<_, String> {
+            let endpoint = sides[i];
+            let unit_env = &unit["retained"][endpoint]["environment"];
+            let collected_env = &collection["retained"][endpoint]["environment"];
+            transform_receipt(
+                unit_env.get("GITHUB_JOB") != collected_env.get("GITHUB_JOB"),
+                || {
+                    require_all(
+                        &[jobs_match(
+                            unit_env["GITHUB_JOB"].as_str(),
+                            collected_env["GITHUB_JOB"].as_str(),
+                            job,
+                            collector,
+                        )],
+                        error,
+                    )
+                    .map_err(|e| format!("{e}: retained job projection differs"))?;
+                    let fields = ["environment", "inherited"];
+                    try_steps(&mut *expected, fields.len(), |expected, j| {
+                        let field = fields[j];
+                        let value = &mut expected["endpoints"][endpoint][field]["GITHUB_JOB"];
+                        require_all(
+                            &[
+                                *value == collector,
+                                observed["endpoints"][endpoint][field]["GITHUB_JOB"] == job,
+                            ],
+                            error,
+                        )
+                        .map_err(|e| format!("{e}: effective job projection differs"))?;
+                        *value = json!(job);
+                        Ok::<_, String>(expected)
+                    })?;
+                    Ok::<_, String>(())
+                },
+            )?;
+            Ok(expected)
+        },
+    )?;
     expected["identity"] = observed["identity"].clone();
-    if expected != *observed {
-        return Err(error.into());
-    }
+    require_all(&[expected == *observed], error)?;
     Ok(expected)
 }
 
 /// Compare Filemap's complete global provenance at the job of the retained unit.
 /// The caller has already bound the two effective input environments to the Inputs receipt.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e3140f477b9d68af5934773c3baeaf3bf17260b41f5f8bc2b4c3999a8502e169 Adapt Filemap records to projected_job and try_steps, with scoped replay selected by branch.
 pub fn composed_unit_impact(
     impact: &Value,
     collected: &Value,
@@ -509,40 +749,39 @@ pub fn composed_unit_impact(
     replay_scoped: impl FnOnce() -> Result<Value, String>,
 ) -> Result<Value, String> {
     // A scoped witness hashes records that can be absent from its visible graph.
-    if impact.get("inventory_sha256").is_some() {
-        return replay_scoped();
-    }
-    let mut expected = impact.clone();
-    let record = "/records/config/environment/GITHUB_JOB";
-    for endpoint in ["base", "candidate"] {
-        let job = |inputs: &Value| {
-            inputs["endpoints"][endpoint]["environment"]["GITHUB_JOB"]
-                .as_str()
-                .map(str::to_owned)
-        };
-        let (Some(source), Some(destination)) = (job(unit), job(collected)) else {
-            continue;
-        };
-        if source == destination {
-            continue;
-        }
-        let Some(value) = expected
-            .get_mut("records")
-            .and_then(|records| records.get_mut(record))
-            .and_then(|r| r.get_mut(endpoint))
-            .and_then(|side| side.get_mut("value"))
-        else {
-            continue;
-        };
-        if value["inherit"] != true
-            || !value["value"].is_null()
-            || value["effective"] != destination
-        {
-            return Err(
-                "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs".into(),
-            );
-        }
-        value["effective"] = json!(source);
-    }
-    Ok(expected)
+    branch(
+        impact.get("inventory_sha256").is_some(),
+        replay_scoped,
+        || {
+            let record = "/records/config/environment/GITHUB_JOB";
+            let sides = ["base", "candidate"];
+            try_steps(impact.clone(), sides.len(), |mut expected, i| {
+                let side = sides[i];
+                let jobs = projected_job(
+                    unit["endpoints"][side]["environment"]["GITHUB_JOB"].as_str(),
+                    collected["endpoints"][side]["environment"]["GITHUB_JOB"].as_str(),
+                );
+                process_observation(jobs, |(source, destination)| {
+                    let value = expected
+                        .get_mut("records")
+                        .and_then(|rows| rows.get_mut(record))
+                        .and_then(|r| r.get_mut(side))
+                        .and_then(|side| side.get_mut("value"));
+                    process_observation(value, |value| {
+                        require_all(
+                            &[
+                                value["inherit"] == true,
+                                value["value"].is_null(),
+                                value["effective"] == destination,
+                            ],
+                            "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs",
+                        )?;
+                        value["effective"] = json!(source);
+                        Ok::<_, String>(())
+                    })
+                })?;
+                Ok(expected)
+            })
+        },
+    )
 }

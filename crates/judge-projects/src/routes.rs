@@ -9,9 +9,76 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
+use super::receipt_timeout::exact_observation_timeout;
+#[cfg(not(verus_keep_ghost))]
+use crate::receipt::exact_observation_timeout;
+#[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+pub fn route_program<'a>(tool: Option<Option<&'a str>>, judge: Option<(Option<&'a str>, Option<&'a str>)>, fallback: &'a str)
+    -> (out: Result<(&'a str, Option<&'a str>), &'static str>)
+    ensures match tool {
+        Some(Some(p)) => out == Ok::<_, &str>((p, None)),
+        Some(None) => out matches Err(e) && e@ == "missing routes tool program"@,
+        None => match judge {
+            Some((Some(p),Some(hash))) => out == Ok::<_, &str>((p,Some(hash))),
+            Some((None,_)) => out matches Err(e) && e@ == "missing routes executable"@,
+            Some((Some(_),None)) => out matches Err(e) && e@ == "missing routes judge checksum"@,
+            None => out == Ok::<_, &str>((fallback, None)),
+        },
+    },
+{
+    match tool {
+        Some(Some(p)) => Ok((p,None)),
+        Some(None) => Err("missing routes tool program"),
+        None => match judge {
+            Some((None,_)) => Err("missing routes executable"),
+            Some((Some(_),None)) => Err("missing routes judge checksum"),
+            Some((Some(p),hash)) => Ok((p,hash)),
+            None => Ok((fallback,None)),
+        },
+    }
+}
+pub(crate) fn decimal_timeout(parsed: Option<u64>, canonical: bool) -> (out: Option<u64>)
+    ensures out == match parsed {
+        Some(seconds) if canonical && seconds > 9007199254740991 => Some(seconds),
+        _ => None,
+    },
+{
+    if canonical { exact_observation_timeout(parsed) } else { None }
+}
+
+pub(crate) fn context_request(actual: Option<&str>, request: &str) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (actual matches Some(id) && id@ == request@),
+        out matches Err(e) ==> e@ == "E_PLAN_IDENTITY: route context differs"@,
+{
+    match actual {
+        Some(id) if id == request => Ok(()),
+        _ => Err("E_PLAN_IDENTITY: route context differs"),
+    }
+}
+
+pub(crate) fn route_identity(actual: Option<&str>, plan: &str) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (actual matches Some(id) && id@ == plan@),
+        out matches Err(e) ==> e@ == "E_PLAN_IDENTITY: routes response differs"@,
+{
+    match actual {
+        Some(id) if id == plan => Ok(()),
+        _ => Err("E_PLAN_IDENTITY: routes response differs"),
+    }
+}
+
+pub(crate) fn route_image(expected: Option<&str>, observed: &str) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (expected.is_none() || (expected matches Some(id) && id@ == observed@)),
+        out matches Err(e) ==> e@ == "E_TOOL_BINDING: routes executable differs"@,
+{
+    match expected {
+        Some(id) if id != observed => Err("E_TOOL_BINDING: routes executable differs"),
+        _ => Ok(()),
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq))]
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct Claims {
@@ -28,7 +95,9 @@ pub trait Conflict {
 pub struct Resource;
 impl Conflict for Resource {
     open spec fn related(&self, a: &String, b: &String) -> bool { a@ == b@ }
-    fn conflicts(&self, a: &String, b: &String) -> (same: bool) {
+    fn conflicts(&self, a: &String, b: &String) -> (same: bool)
+        ensures same == (a@ == b@),
+    {
         a.as_str() == b.as_str()
     }
 }
@@ -119,6 +188,7 @@ impl Claims {
 pub(crate) struct OutputPaths;
 #[cfg(not(verus_keep_ghost))]
 impl Conflict for OutputPaths {
+    // verus-boundary 0ddc3adb204d9a4cc3e84207fbb8cd2945ca9e4bb81f96052b596f72a2dc4eeb Pass native path strings to paths_overlap for component-wise comparison.
     fn conflicts(&self, a: &String, b: &String) -> bool {
         crate::wire::paths_overlap(a, b)
     }
@@ -219,6 +289,7 @@ pub(super) struct Dispatch {
 
 #[cfg(not(verus_keep_ghost))]
 impl Dispatch {
+    // verus-boundary 451fdf3756992ce5cd0fc4ed5ebc1528589bd6ededb4a8ca33b81944c32949c9 Forward the decoded index list and operation count to admit_dispatch_order.
     fn admit(&self, count: usize) -> Result<(), String> {
         crate::verified_state::admit_dispatch_order(&self.order, count).map_err(String::from)
     }
@@ -238,6 +309,7 @@ pub struct Routes<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Routes<'a> {
+    // verus-boundary e8712e1a8a6a7bed9d8c4337a9b69e3b45affa4650c1baee39b72d53da060693 Read registry JSON and PATH, resolve the route_program selection and pass the pinned image to bound.
     pub fn new(root: &'a Path, registry: &Registry, environment: &Value) -> Result<Self, String> {
         let name = "chrono-judge-routes";
         let tools = registry.config()["tools"]
@@ -246,29 +318,18 @@ impl<'a> Routes<'a> {
         let judges = registry.judges()["judges"]
             .as_array()
             .ok_or("missing registered judges")?;
-        let tool = tools.iter().find(|row| row["id"] == name);
-        let judge = judges.iter().find(|row| row["id"] == "routes");
-        let (program, expected) = if let Some(tool) = tool {
-            (
-                tool["program"]
-                    .as_str()
-                    .ok_or("missing routes tool program")?,
-                None,
-            )
-        } else if let Some(judge) = judge {
-            (
-                judge["executable"]
-                    .as_str()
-                    .ok_or("missing routes executable")?,
-                Some(
-                    judge["sha256"]
-                        .as_str()
-                        .ok_or("missing routes judge checksum")?,
-                ),
-            )
-        } else {
-            (name, None)
-        };
+        let tool = crate::pair_checks::first_match(tools, |row| row["id"] == name);
+        let judge = crate::pair_checks::first_match(judges, |row| row["id"] == "routes");
+        let (program, expected) = route_program(
+            tool.map(|i| tools[i]["program"].as_str()),
+            judge.map(|i| {
+                (
+                    judges[i]["executable"].as_str(),
+                    judges[i]["sha256"].as_str(),
+                )
+            }),
+            name,
+        )?;
         let environment: BTreeMap<String, String> =
             serde_json::from_value(environment.clone()).map_err(|e| e.to_string())?;
         let path = if expected.is_some() {
@@ -291,6 +352,7 @@ impl<'a> Routes<'a> {
         )
     }
 
+    // verus-boundary 0dec10f6a43dbf27898ca0d64210222f0a85b9de0749a95948685ee4ea3272bb Read the executable digest for route_image and encode its command fields.
     pub(super) fn bound(
         root: &'a Path,
         runner: PathBuf,
@@ -301,9 +363,7 @@ impl<'a> Routes<'a> {
         output_limit_bytes: usize,
     ) -> Result<Self, String> {
         let observed = file_identity(path)?.0;
-        if expected.is_some_and(|digest| digest != observed) {
-            return Err("E_TOOL_BINDING: routes executable differs".into());
-        }
+        route_image(expected, &observed)?;
         Ok(Self {
             root,
             runner,
@@ -315,10 +375,12 @@ impl<'a> Routes<'a> {
         })
     }
 
+    // verus-boundary a923e5ef068f1d8c0080b6bd55f4d2ae6f72a91721f8f80daeae94e9b79906f9 Borrow the native executable path for launching Runner.
     pub fn runner(&self) -> &Path {
         &self.runner
     }
 
+    // verus-boundary 7049d4c0a994d67adacd9d0baf2029c9b1a9aa1ef1998aa7fb6e3ab1e3a5d357 Encode the Routes request, invoke the bound executable and decode the stream selected by reply_stream and diagnostic_text.
     pub fn query(&self, command: &str, input: &impl Serialize) -> Result<Value, String> {
         let spec = Spec {
             program: self.program.clone(),
@@ -332,23 +394,22 @@ impl<'a> Routes<'a> {
             commands::invoke(self.root, &self.runner, &spec, Some(&self.digest), &bytes)?;
         match crate::impact::reply_stream(code, &stdout, &stderr) {
             Ok(stdout) => serde_json::from_slice(stdout).map_err(|error| error.to_string()),
-            Err([]) => Err(format!("routes {command} exited {code}")),
             Err(stderr) => {
                 let diagnostic = std::str::from_utf8(stderr).map_err(|error| error.to_string())?;
-                Err(diagnostic
-                    .strip_suffix('\n')
-                    .unwrap_or(diagnostic)
-                    .to_owned())
+                Err(commands::diagnostic_text(
+                    diagnostic.is_empty(),
+                    diagnostic.strip_suffix('\n').unwrap_or(diagnostic),
+                    || format!("routes {command} exited {code}"),
+                ))
             }
         }
     }
+    // verus-boundary 8c8cd95f1ace582f841d08ba91600da9f1f0c9484687273f6ca7643fbbf76661 Forward the check-plan-v1 reply field and plan identifier to route_identity.
     pub fn check(&self, plan: &Execution) -> Result<(), String> {
         let reply = self.query("check-plan-v1", plan)?;
-        if reply["plan"] != plan.identity {
-            return Err("E_PLAN_IDENTITY: routes response differs".into());
-        }
-        Ok(())
+        route_identity(reply["plan"].as_str(), &plan.identity).map_err(String::from)
     }
+    // verus-boundary 512a88f2284d5de2d0319377598202e94596d528bda6b911bc9d79e9970c30c2 Decode the dispatch-plan-v1 reply and forward its identity and order to route_identity and admit_dispatch_order.
     pub(super) fn dispatch(&self, plan: &Execution) -> Result<Dispatch, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -358,12 +419,11 @@ impl<'a> Routes<'a> {
         }
         let reply: Reply = serde_json::from_value(self.query("dispatch-plan-v1", plan)?)
             .map_err(|e| e.to_string())?;
-        if reply.plan != plan.identity {
-            return Err("E_PLAN_IDENTITY: routes response differs".into());
-        }
+        route_identity(Some(&reply.plan), &plan.identity)?;
         reply.dispatch.admit(plan.operations.len())?;
         Ok(reply.dispatch)
     }
+    // verus-boundary 035ac5b433cf9ccb56c851c6460be268da30df011d21955a88a3fb7928e83a0a Decode the Routes null, string or invalid error field and forward both identities to receipt_reply.
     pub fn check_receipt(
         &self,
         plan: &Execution,
@@ -410,14 +470,13 @@ impl<'a> Routes<'a> {
             error,
         )
     }
+    // verus-boundary 2605f51f5f79900727a1e29f8470b92537b6e07fddbd144da649b6f3d8110179 Project the plan-context-v1 request ID into context_request and return its binding field.
     pub fn binding(&self, req: &crate::wire::Request, effective: &Value) -> Result<Value, String> {
         let reply = self.query(
             "plan-context-v1",
             &json!({"request":req,"effective_inputs":effective,"templates":{}}),
         )?;
-        if reply["request_id"] != req.request_id {
-            return Err("E_PLAN_IDENTITY: route context differs".into());
-        }
+        context_request(reply["request_id"].as_str(), &req.request_id)?;
         Ok(reply["binding"].clone())
     }
 }
@@ -428,16 +487,15 @@ impl<'a> Routes<'a> {
 pub(crate) mod timeout_wire {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
-    const SAFE: u64 = (1 << 53) - 1;
-
+    // verus-boundary 60a64ec39761aafac8329bd335119c78491ce14e2bee94608d1bd984c243095f Dispatch the integer or decimal selected by exact_observation_timeout to Serde.
     pub fn serialize<S: Serializer>(seconds: &u64, s: S) -> Result<S::Ok, S::Error> {
-        if *seconds <= SAFE {
-            s.serialize_u64(*seconds)
-        } else {
-            s.collect_str(seconds)
+        match super::exact_observation_timeout(Some(*seconds)) {
+            Some(wide) => s.collect_str(&wide),
+            None => s.serialize_u64(*seconds),
         }
     }
 
+    // verus-boundary 9c163f84c352b7c00dc09037428a31dffc6b6167e83059ce726e34011b5b35f5 Encode the process timeout from exact_observation_timeout in the JSON receipt.
     pub fn observation<S: Serializer>(
         process: &crate::wire::ProcessResult,
         s: S,
@@ -457,11 +515,13 @@ pub(crate) mod timeout_wire {
         #[derive(Deserialize)]
         struct Wrapped(#[serde(deserialize_with = "super::deserialize")] u64);
 
+        // verus-boundary 63a49467f2a75345495a8f238948f8946bbf5c37adbbae09554632bd06f60073 Unwrap Serde optional timeouts decoded by the same decimal codec.
         pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
             Ok(Option::<Wrapped>::deserialize(d)?.map(|wrapped| wrapped.0))
         }
     }
 
+    // verus-boundary ad37758b823c0a519efc63722f5613c96b1347851bc3d32ac9ec01326c338e1c Pass the u64 parser result and canonical decimal comparison to decimal_timeout.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -471,11 +531,11 @@ pub(crate) mod timeout_wire {
         }
         match Timeout::deserialize(d)? {
             Timeout::Number(value) => Ok(value),
-            Timeout::Decimal(text) => text
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > SAFE && n.to_string() == text)
-                .ok_or_else(|| D::Error::custom("invalid exact timeout")),
+            Timeout::Decimal(text) => {
+                let parsed = text.parse::<u64>().ok();
+                super::decimal_timeout(parsed, parsed.is_some_and(|n| n.to_string() == text))
+                    .ok_or_else(|| D::Error::custom("invalid exact timeout"))
+            }
         }
     }
 }

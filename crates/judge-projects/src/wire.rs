@@ -11,6 +11,48 @@ use super::pair_checks;
 use crate::pair_checks;
 
 verus! {
+pub fn lookup_program<T,E,P,S>(absolute: bool, separator: bool, direct: P, search: S)
+    -> (out: Result<Option<T>,E>)
+    where P: FnOnce() -> Option<T>, S: FnOnce() -> Result<Option<T>,E>,
+    requires (absolute || separator) ==> direct.requires(()),
+        (!absolute && !separator) ==> search.requires(()),
+    ensures if absolute || separator {
+        out matches Ok(path) && direct.ensures((), path)
+    } else { search.ensures((), out) },
+{
+    if absolute || separator { Ok(direct()) } else { search() }
+}
+
+pub fn regular_file<T,E,F,I>(regular: bool, read: F, invalid: I) -> (out: Result<T,E>)
+    where F: FnOnce() -> Result<T,E>, I: FnOnce() -> E,
+    requires regular ==> read.requires(()), !regular ==> invalid.requires(()),
+    ensures if regular { read.ensures((),out) } else { out matches Err(e) && invalid.ensures((),e) },
+{
+    if regular { read() } else { Err(invalid()) }
+}
+pub open spec fn hex_byte(c: u8) -> bool {
+    (48 <= c <= 57) || (97 <= c <= 102)
+}
+
+pub fn digest_bytes(bytes: &[u8]) -> (valid: bool)
+    ensures valid == (bytes.len() == 64 && forall|i: int| 0 <= i < bytes.len()
+        ==> hex_byte(#[trigger] bytes@[i])),
+{
+    if bytes.len() != 64 { return false; }
+    let mut i = 0;
+    while i < bytes.len()
+        invariant bytes.len() == 64, i <= bytes.len(),
+            forall|j: int| 0 <= j < i ==> hex_byte(#[trigger] bytes@[j]),
+        decreases bytes.len() - i,
+    {
+        let c = bytes[i];
+        if !(b'0' <= c && c <= b'9' || b'a' <= c && c <= b'f') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord))]
 #[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
@@ -192,12 +234,14 @@ pub fn component_overlap<'a, 'b, A: Components<'a>, B: Components<'b>>(first: A,
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Components<'a> for std::path::Components<'a> {
+    // verus-boundary 17ff3f7cca6ab91390cada5f0d21be6cc892f86eecf8bc68b8ba7a01660bdaae Borrow the OS encoding of the next standard library path component.
     fn next_component(&mut self) -> Option<&'a [u8]> {
         self.next().map(|part| part.as_os_str().as_encoded_bytes())
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 52ad49c40b13f3c8d48c332049df69290aa04e3df4c3b2001a163d0efce102a5 Supply Rust path iterators to the verified component_overlap comparison.
 pub(crate) fn paths_overlap(a: &str, b: &str) -> bool {
     component_overlap(
         std::path::Path::new(a).components(),
@@ -217,21 +261,21 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64dc7c2a385c8588954869cc40fc89cb4924a418b3de02acc8e81f3c6f0fe037 Use sha2 and hex to encode the digest of the supplied bytes.
 pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 17fa6140815c261093f1fa983a86102b4808c769bdf2d71330a707ee1fa9a42b Canonicalize the serialized value with serde_jcs before hashing.
 pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
     serde_jcs::to_vec(value)
         .map(|bytes| sha256(&bytes))
         .map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e3e172329eb9e866498ff65810d0d0baf760a99efa0e69e9c8e14c64318bccfe Borrow the original UTF-8 bytes for digest_bytes.
 pub fn is_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    digest_bytes(value.as_bytes())
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -377,11 +421,13 @@ pub struct Request {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Request {
+    // verus-boundary 5733caa2d02153bdc49d65aaa22b52709e47e326f88c176c9ad2e98bd34045b2 Send the complete request to Runner for validate-request and close the session.
     pub fn validate_at(&self, root: &Path, runner: &Path) -> Result<(), String> {
         let mut reader = crate::runtime_session::Session::open(root, runner, "judge-evidence-v1")?;
         reader.call::<()>(json!({"operation":"validate-request","request":self}))?;
         reader.close()
     }
+    // verus-boundary 83f5e3c4406b6b67eb91e84c8aca8de625a4c2ca4672b4eee7e60298390bee41 Populate the response envelope from response_identity and the caller status.
     pub fn response(&self, status: Status) -> Response {
         let (protocol, request_id, judge_id) = response_identity(&self.request_id, &self.judge_id);
         Response {
@@ -398,6 +444,7 @@ impl Request {
 
 /// Resolve the invocation name before the native process service is available.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary edde646c1291bc1edea8850f3e0cb094cbfa955b2249b202da3811c9fac48283 Supply Unix PATH entries, the native file predicate and explicit path to lookup_program and first_match.
 pub(crate) fn resolve_program(
     root: &Path,
     program: &str,
@@ -405,34 +452,47 @@ pub(crate) fn resolve_program(
 ) -> Result<PathBuf, String> {
     let root = std::path::absolute(root).map_err(|error| error.to_string())?;
     let path = Path::new(program);
-    let candidate = if path.is_absolute() || program.contains('/') {
-        Some(root.join(path)).filter(|p| p.is_file())
-    } else {
-        let search = search
-            .map(std::ffi::OsString::from)
-            .or_else(|| std::env::var_os("PATH"))
-            .ok_or("PATH is missing")?;
-        std::env::split_paths(&search)
-            .map(|dir| root.join(dir).join(program))
-            .find(|p| p.is_file())
-    };
+    let candidate =
+        lookup_program(
+            path.is_absolute(),
+            program.contains('/'),
+            || Some(root.join(path)).filter(|p| p.is_file()),
+            || -> Result<_, String> {
+                let search = search
+                    .map(std::ffi::OsString::from)
+                    .or_else(|| std::env::var_os("PATH"))
+                    .ok_or("PATH is missing")?;
+                let dirs: Vec<_> = std::env::split_paths(&search).collect();
+                Ok(crate::pair_checks::first_match(&dirs, |dir| {
+                    root.join(dir).join(program).is_file()
+                })
+                .map(|i| root.join(&dirs[i]).join(program)))
+            },
+        )?;
     candidate.ok_or_else(|| format!("executable not found: {program}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 276c07cf24d150e9d179d57a3f74e57d59a6660b6aaae5be525e08c0418465e3 Bind both metadata observations through regular_file before streaming the opened descriptor into SHA-256.
 pub(crate) fn file_identity(path: &Path) -> Result<(String, u64), String> {
     let error = |err| format!("{}: {err}", path.display());
     let invalid = || format!("not a regular input file: {}", path.display());
-    if !path.metadata().map_err(error)?.is_file() {
-        return Err(invalid());
-    }
-    let mut file = std::fs::File::open(path).map_err(error)?;
-    if !file.metadata().map_err(error)?.is_file() {
-        return Err(invalid());
-    }
-    let mut digest = digest_io::IoWrapper(Sha256::new());
-    let length = std::io::copy(&mut file, &mut digest).map_err(error)?;
-    Ok((hex::encode(digest.0.finalize()), length))
+    regular_file(
+        path.metadata().map_err(error)?.is_file(),
+        || {
+            let mut file = std::fs::File::open(path).map_err(error)?;
+            regular_file(
+                file.metadata().map_err(error)?.is_file(),
+                || {
+                    let mut digest = digest_io::IoWrapper(Sha256::new());
+                    let length = std::io::copy(&mut file, &mut digest).map_err(error)?;
+                    Ok((hex::encode(digest.0.finalize()), length))
+                },
+                invalid,
+            )
+        },
+        invalid,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

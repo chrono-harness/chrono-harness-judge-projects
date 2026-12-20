@@ -15,6 +15,22 @@ use vstd::prelude::*;
 use vstd::vpanic as panic;
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn pair_decisions_precede_file_and_language_diagnostics() {
+    use pair_checks::{admit_pair, link_field, owned_file, PairError};
+    let forward = link_field(true, "test_script");
+    let reverse = link_field(false, "test_project");
+    assert(forward@ == "test_script"@ && reverse@ == "tests_for"@);
+    let ok = admit_pair(true, true);
+    let both = admit_pair(false, false);
+    let language = admit_pair(true, false);
+    assert(ok.is_ok() && both matches Err(PairError::Link));
+    assert(language matches Err(PairError::Language));
+    let shared = owned_file(false, || -> (v: bool) requires false, { true });
+    let absent = owned_file(true, || -> (v: bool) ensures !v, { false });
+    assert(!shared && !absent);
+}
+
 pub struct LanguageRows<'a> {
     pub rows: &'a [(&'a str, Option<&'a str>)],
 }

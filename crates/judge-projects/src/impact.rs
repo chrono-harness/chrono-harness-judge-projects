@@ -33,6 +33,7 @@ pub struct ProjectImpact {
 
 /// FILEMAP owns the decoder for the complete impact, including fields projects never reads.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f6102d264d269e805692eeb3517b436ec05a1c89e8fa879a4454153567f912dd Send the registered impact-summary request and decode the bytes or diagnostic selected by reply_stream and diagnostic_text.
 pub fn decode(
     impact: &Value,
     protocol: &Value,
@@ -60,11 +61,11 @@ pub fn decode(
         Err(stderr) => {
             let text = std::str::from_utf8(stderr).map_err(|error| error.to_string())?;
             let text = text.strip_suffix('\n').unwrap_or(text);
-            Err(if text.is_empty() {
-                format!("FILEMAP impact-summary exited with {code}")
-            } else {
-                text.into()
-            })
+            Err(crate::commands::diagnostic_text(
+                text.is_empty(),
+                text,
+                || format!("FILEMAP impact-summary exited with {code}"),
+            ))
         }
     }
 }

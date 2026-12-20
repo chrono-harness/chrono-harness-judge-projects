@@ -4,6 +4,23 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn run_plan<W,T,L,F,G>(work: W, level: Option<Result<L, &'static str>>, plain: F, traced: G)
+    -> (out: Result<(T,Option<String>), &'static str>)
+    where F: FnOnce(W) -> T, G: FnOnce(W,L) -> (T, Option<String>),
+    requires level.is_none() ==> plain.requires((work,)),
+        forall|l:L| level == Some(Ok::<L,&str>(l)) ==> #[trigger] traced.requires((work,l)),
+    ensures match level {
+        None => out matches Ok(pair) && pair.1.is_none() && plain.ensures((work,), pair.0),
+        Some(Err(e)) => out == Err::<_,&str>(e),
+        Some(Ok(l)) => out matches Ok(pair) && traced.ensures((work,l), pair),
+    },
+{
+    match level {
+        None => Ok((plain(work),None)),
+        Some(Err(e)) => Err(e),
+        Some(Ok(l)) => Ok(traced(work,l)),
+    }
+}
 /// Check the two path observations before opening either the host runner or the routes program.
 pub fn admit_query_location(same_root: bool, absolute_routes: bool) -> (res: Result<(), &'static str>)
     ensures res.is_ok() == (same_root && absolute_routes),
@@ -67,6 +84,7 @@ struct RouteCommand {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9c123096b5cf5768b0459a9775c271d141dbe9629f5e6a1ead4d8b6030a1a85e Adapt JSON, tracing subscriber and Routes calls to admit_query_location, run_plan and publish_plan.
 pub fn execute_plan(root: &Path, input: impl Read, output: impl Write) -> Result<(), String> {
     let query: ExecuteRequest = serde_json::from_reader(input).map_err(|err| err.to_string())?;
     admit_query_location(
@@ -86,29 +104,33 @@ pub fn execute_plan(root: &Path, input: impl Read, output: impl Write) -> Result
         let dispatch = routes.dispatch(&query.plan)?;
         execute(&query.plan, &routes, &dispatch, routes.runner())
     };
-    let (execution, diagnostic_error) = if let Some(level) = query.diagnostics {
-        let level: LevelFilter = level
-            .parse()
-            .map_err(|_| "E_USAGE: unknown diagnostics level")?;
-        let trace_error = std::sync::Arc::new(Mutex::new(None));
-        let error = trace_error.clone();
-        let layer = PlanTrace(move |event| {
-            let mut error = error.lock().unwrap();
-            publish_frame(&mut error, || write_frame(&event).err());
-        });
-        let subscriber = tracing_subscriber::registry().with(level).with(layer);
-        let result = tracing::subscriber::with_default(subscriber, work);
-        (
-            result,
-            trace_error
-                .lock()
-                .unwrap()
-                .take()
-                .map(|error| error.to_string()),
-        )
-    } else {
-        (work(), None)
-    };
+    let level = query.diagnostics.map(|s| {
+        s.parse::<LevelFilter>()
+            .map_err(|_| "E_USAGE: unknown diagnostics level")
+    });
+    let (execution, diagnostic_error) = run_plan(
+        work,
+        level,
+        |work| work(),
+        |work, level| {
+            let trace_error = std::sync::Arc::new(Mutex::new(None));
+            let error = trace_error.clone();
+            let layer = PlanTrace(move |event| {
+                let mut error = error.lock().unwrap();
+                publish_frame(&mut error, || write_frame(&event).err());
+            });
+            let subscriber = tracing_subscriber::registry().with(level).with(layer);
+            let result = tracing::subscriber::with_default(subscriber, work);
+            (
+                result,
+                trace_error
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(|error| error.to_string()),
+            )
+        },
+    )?;
     #[derive(Serialize)]
     struct Reply {
         results: crate::Results,

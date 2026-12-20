@@ -70,7 +70,30 @@ use vstd::std_specs::iter::IteratorSpec;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
+#[cfg(verus_keep_ghost)]
+pub use self::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
+
 verus! {
+
+pub fn hidden_index(tag: &[u8]) -> (hidden: bool)
+    ensures hidden == (tag.len() > 0 && (97 <= tag@[0] <= 122 || (tag.len() == 1 && tag@[0] == 83))),
+{
+    if tag.is_empty() { return false; }
+    let first = tag[0];
+    (b'a' <= first && first <= b'z') || (tag.len() == 1 && first == b'S')
+}
+
+pub fn unchanged_checkout(head: &str, candidate: &str, tracked_count: usize,
+    unregistered: Option<usize>, hidden: Option<usize>) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (head@ == candidate@ && tracked_count == 0 && unregistered.is_none() && hidden.is_none()),
+        out matches Err(e) ==> e@ == "E_SNAPSHOT_DIRTY: operation changed candidate inputs"@,
+{
+    if head != candidate || tracked_count != 0 || unregistered.is_some() || hidden.is_some() {
+        return Err("E_SNAPSHOT_DIRTY: operation changed candidate inputs");
+    }
+    Ok(())
+}
+
 
 /// Finish a Git reader even when evaluation or observation fails.
 pub(crate) fn with_judge_reader<R, C, F, E, O, X>(
@@ -515,6 +538,41 @@ pub(crate) fn within_collection_bound(bytes: u64, bound: u64) -> (accepted: bool
     bytes <= bound
 }
 
+/// Replay reads the registered artifact. A live read uses the configured byte limit.
+pub fn read_report<C, A, T, E, R, L>(reader: C, artifacts: Option<A>, limit: u64, retained: R, live: L)
+    -> (out: Result<T, E>)
+    where R: FnOnce(C, A) -> Result<T, E>, L: FnOnce(C, u64) -> Result<T, E>,
+    requires forall|a: A| artifacts == Some(a) ==> #[trigger] retained.requires((reader, a)),
+        artifacts.is_none() ==> live.requires((reader, limit)),
+    ensures match artifacts {
+        Some(a) => retained.ensures((reader, a), out),
+        None => live.ensures((reader, limit), out),
+    },
+{
+    match artifacts { Some(a) => retained(reader, a), None => live(reader, limit) }
+}
+
+/// Reject oversized reports before decoding any embedded process streams.
+pub fn report_payload<T, F>(
+    report: T, bytes: u64, limit: u64, bound_error: &str, encoding: Option<bool>, expand: F,
+) -> (result: Result<T, String>)
+    where F: FnOnce(T) -> Result<T, String>,
+    requires bytes <= limit && encoding == Some(true) ==> expand.requires((report,)),
+    ensures if bytes > limit { result matches Err(e) && e@ == bound_error@ }
+        else { match encoding {
+            None => result == Ok::<T, String>(report),
+            Some(true) => expand.ensures((report,), result),
+            Some(false) => result matches Err(e) && e@ == "E_COLLECTION_INPUT: unsupported report encoding"@,
+        } },
+{
+    if !within_collection_bound(bytes, limit) { return Err(bound_error.to_string()); }
+    match encoding {
+        None => Ok(report),
+        Some(true) => expand(report),
+        Some(false) => Err("E_COLLECTION_INPUT: unsupported report encoding".to_string()),
+    }
+}
+
 /// Report values reach this wrapper through their decoded structural equality.
 pub(crate) fn consistent_observation(previous_matches: Option<bool>) -> (ok: bool)
     ensures ok == (previous_matches != Some(false)),
@@ -888,12 +946,77 @@ pub fn can_release_compiler_files(status: &str, joined: bool, owned_output: bool
     status == "passed" && joined && owned_output
 }
 
+/// A dispose call always uses the exact observed artifact and its matching dependency.
+pub fn release_originals<'a, A, D>(
+    consumers_done: bool, status: &str, joined: bool, owned: bool,
+    artifact: Option<&'a A>, dependency: Option<&'a D>,
+) -> (release: Option<(&'a A, &'a D)>)
+    ensures release.is_some() == (consumers_done && status@ == "passed"@ && joined && owned
+        && artifact.is_some() && dependency.is_some()),
+        release matches Some((a, d)) ==> artifact == Some(a) && dependency == Some(d),
+{
+    if consumers_done && can_release_compiler_files(status, joined, owned) {
+        match (artifact, dependency) {
+            (Some(a), Some(d)) => Some((a, d)),
+            _ => None,
+        }
+    } else { None }
+}
+
+pub fn process_record<T, E, F>(retained: Option<T>, compact: F) -> (out: Result<T, E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires retained.is_none() ==> compact.requires(()),
+    ensures match retained {
+        Some(record) => out == Ok::<T, E>(record),
+        None => compact.ensures((), out),
+    },
+{
+    match retained { Some(record) => Ok(record), None => compact() }
+}
+
 pub open spec fn original_matches(
     digest: Seq<char>, length: u64, expected: Option<(&str, u64)>,
 ) -> bool {
     match expected {
         None => true,
         Some((wanted_digest, wanted_length)) => digest == wanted_digest@ && length == wanted_length,
+    }
+}
+
+pub struct StreamIdentity<'a> {
+    pub observed: Option<&'a str>,
+    pub length: u64,
+    pub expected: &'a str,
+    pub expected_length: u64,
+}
+
+pub open spec fn stream_matches(s: StreamIdentity) -> bool {
+    s.observed matches Some(d) && d@ == s.expected@ && s.length == s.expected_length
+}
+
+fn validate_stream(s: StreamIdentity) -> (result: Result<(), &'static str>)
+    ensures result.is_ok() == stream_matches(s),
+        result matches Err(reason) ==> reason@ == if s.observed.is_none() {
+            "operation stream original digest"@
+        } else { "operation original differs from the actual process result"@ },
+{
+    match s.observed {
+        None => Err("operation stream original digest"),
+        Some(digest) => validate_original(digest, s.length, Some((s.expected, s.expected_length))),
+    }
+}
+
+/// Preserve stdout failure priority even when the two originals fail for different reasons.
+pub fn validate_streams(stdout: StreamIdentity, stderr: StreamIdentity) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (stream_matches(stdout) && stream_matches(stderr)),
+        out matches Err(reason) ==> reason@ == if
+            (if stream_matches(stdout) { stderr.observed.is_none() } else { stdout.observed.is_none() })
+        { "operation stream original digest"@ }
+        else { "operation original differs from the actual process result"@ },
+{
+    match validate_stream(stdout) {
+        Err(reason) => Err(reason),
+        Ok(()) => validate_stream(stderr),
     }
 }
 

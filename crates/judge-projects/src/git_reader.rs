@@ -52,6 +52,7 @@ pub(crate) struct Reader {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Reader {
+    // verus-boundary 1a158edfdc255d9f73d03cd5f573be34d5571b3fcb5b5f092d6b50915dddc0a6 Resolve the Runner and open its git-facts-v1 stream through open_bound_reader, which checks the image digest.
     pub fn open(request: &Request) -> Result<Self, String> {
         let root = &request.candidate.root;
         let program = crate::wire::resolve_program(root, &request.runner.path, None)?;
@@ -68,17 +69,21 @@ impl Reader {
             Ok(Self { session, bound })
         })
     }
+    // verus-boundary 3ed712253b22629a87277dc847cd4f4ccf888683ccff5b419e0990f0e872c1c0 Forward the endpoint to the registry-snapshot protocol.
     pub fn snapshot(&mut self, endpoint: &str) -> Result<Snapshot, String> {
         self.session
             .call(json!({"op":"registry-snapshot","endpoint":endpoint}))
     }
+    // verus-boundary 398344a202169d60c31704984fd36f8dc7100b1465fcc8c8dac6091ba0615ada Pass artifact exclusions to the native checkout reader.
     pub fn checkout(&mut self, artifacts: &[String]) -> Result<Checkout, String> {
         self.session
             .call(json!({"op":"checkout-excluding","artifacts":artifacts}))
     }
+    // verus-boundary 53e207eddf6b94675bb6994ff42230230887602120841e1f958872099e6522b5 Request the final Git observation from the same session.
     pub fn observation(&mut self) -> Result<Value, String> {
         self.session.call(json!({"op":"observation"}))
     }
+    // verus-boundary a815ab419600dfc9b8ca30abfec0df83f819221cf184bc7cbd571495f95ff033 Wait for the Runner session to close.
     pub fn close(self) -> Result<(), String> {
         self.session.close()
     }

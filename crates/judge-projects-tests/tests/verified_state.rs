@@ -37,7 +37,129 @@ mod judge_response;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn native_registration_rejects_missing_or_stale_inputs() {
+    use state::evidence_query::{projected_job,native_binding,consumer};
+    let same = projected_job(Some("unit"),Some("unit"));
+    let different = projected_job(Some("unit"),Some("collect"));
+    assert(same.is_none());
+    assert(different matches Some((s,d)) && s@ == "unit"@ && d@ == "collect"@);
+    let duplicate = native_binding(false,true,true,true,true,true,true,true,true,true,true,true);
+    let git_mismatch = native_binding(true,true,true,true,true,true,true,true,true,true,true,false);
+    let missing = consumer(None,"cc");
+    assert(!duplicate && !git_mismatch && !missing);
+    use state::registration::{platform_selector, query_filemap, merge_processes};
+    let old = platform_selector(Some("chrono-git-configs/v3"));
+    let other = platform_selector(None);
+    assert(old && !other);
+    let changed_image = query_filemap(Some("other"), "actual",
+        || -> (r:Result<(),String>) requires false, { Ok(()) });
+    assert(changed_image.is_err());
+    let stale_rows = merge_processes(false,Some(1),Some(vec![1u8]));
+    let missing_rows = merge_processes::<u8>(true,Some(0),None);
+    let current_rows = merge_processes(true,Some(2),Some(vec![7u8]));
+    assert(stale_rows.is_err() && missing_rows.is_err());
+    assert(current_rows matches Ok((n, rows)) && n == 2 && rows@[0] == 7);
+    let rejected = state::require_all(&[true,false,true],"invalid");
+    let valid = state::require_all(&[true,true],"invalid");
+    assert(rejected.is_err() && valid.is_ok());
+    use state::registration::{native_identity, native_inputs, registration_tool, registry_ack};
+    let missing = native_identity(None, "id", true);
+    let stale = native_identity(Some("id"), "id", false);
+    let ok = native_identity(Some("id"), "id", true);
+    assert(missing.is_err() && stale.is_err() && ok.is_ok());
+    let changed = native_inputs(false, false);
+    let absent = native_inputs(true, false);
+    let both = native_inputs(true, true);
+    assert(changed matches Err(e) && e@ == "E_COLLECTION_INPUT: original native effective inputs differ"@);
+    assert(absent.is_err() && both.is_ok());
+    let fallback = registration_tool(false, None, "default");
+    let invalid = registration_tool(true, None, "default");
+    let pinned = registration_tool(true, Some("pin"), "default");
+    assert(fallback matches Ok(p) && p@ == "default"@);
+    assert(invalid.is_err());
+    assert(pinned matches Ok(p) && p@ == "pin"@);
+    let legal = registry_ack(true);
+    let unexpected = registry_ack(false);
+    assert(legal.is_ok() && unexpected.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
+fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
+    use state::project_dispatch::{check_origin,runner_paths};
+    let no_candidate = || -> (r:Result<Option<bool>,String>) requires false, { Ok(None) };
+    let changed = check_origin(false,false,true,Some(false),no_candidate,true,true,true);
+    let conflict = check_origin(false,true,false,Some(true),no_candidate,true,true,true);
+    let local_mismatch = check_origin(false,false,true,None,
+        || -> (r:Result<Option<bool>,String>) ensures r == Ok::<_,String>(Some(false)), { Ok(Some(false)) },true,true,true);
+    let wrong_entry = runner_paths(false,true,true,false,true);
+    assert(changed.is_err() && conflict.is_err() && local_mismatch.is_err() && !wrong_entry);
+    let outside = state::operation_io::managed_output(true,Some(5u8),false);
+    let unclaimed = state::operation_io::managed_output(false,Some(5u8),true);
+    let owned = state::operation_io::managed_output(true,Some(5u8),true);
+    assert(outside.is_none() && unclaimed.is_none() && owned == Some(5u8));
+    use state::operation_claims::route_program;
+    let wrong_tool = route_program(Some(None),Some((Some("p"),Some("hash"))),"default");
+    let missing_hash = route_program(None,Some((Some("p"),None)),"default");
+    let preferred = route_program(Some(Some("tool")),Some((Some("judge"),None)),"default");
+    assert(wrong_tool.is_err() && missing_hash.is_err());
+    assert(preferred matches Ok((p,None)) && p@ == "tool"@);
+    let invalid = execute_query::run_plan(1u8, Some(Err::<u8,&str>("bad")),
+        |v:u8| -> (r:u8) requires false, { v },
+        |v:u8, l:u8| -> (r:(u8,Option<String>)) requires false, { (v,None) });
+    assert(invalid matches Err(e) && e@ == "bad"@);
+    let rejected = state::path_components::regular_file(false,
+        || -> (r:Result<u8,u8>) requires false, { Ok(0) }, || -> (e:u8) ensures e == 1, { 1 });
+    assert(rejected == Err::<u8,u8>(1));
+    use state::operation_claims::{route_identity, route_image};
+    let absent = route_identity(None, "unit");
+    let wrong = route_identity(Some("other"), "unit");
+    let exact = route_identity(Some("unit"), "unit");
+    let unpinned = route_image(None, "image");
+    let stale = route_image(Some("old"), "image");
+    let current = route_image(Some("image"), "image");
+    assert(absent.is_err() && wrong.is_err() && exact.is_ok());
+    assert(unpinned.is_ok() && stale.is_err() && current.is_ok());
+}
+
+#[cfg(verus_keep_ghost)]
+fn findings_are_consistent_with_status() {
+    let collected = state::project_dispatch::evaluate_scope(None::<u8>,7u8,
+        |v:u8| -> (r:u8) ensures r == v, { v },
+        |v:u8,d:u8| -> (r:u8) requires false, { 0 });
+    let self_assignment = state::project_dispatch::peer_assignment("unit","unit",true);
+    assert(collected == 7 && !self_assignment);
+    let warn = state::project_dispatch::successful_unit("warn");
+    let fail = state::project_dispatch::successful_unit("fail");
+    let unknown = state::project_dispatch::successful_unit("");
+    assert(warn && !fail && !unknown);
+    use state::project_dispatch::{unit_projection,contribution,checked_process};
+    let miss = checked_process(None::<u8>,|r:u8| -> (ok:bool) requires false, { true });
+    let fail = checked_process(Some(1u8),|r:u8| -> (ok:bool) ensures !ok, { false });
+    let wrong = contribution(Some("contribution"),Some("b"),"a",true,Some("pending collection"));
+    let foreign = unit_projection(Some(2u8),|i:u8| -> (r:Result<u8,String>) ensures r.is_err(), { Err("bad".to_string()) },
+        || -> (r:Result<Option<u8>,String>) requires false, { Ok(None) });
+    assert(miss.is_err() && fail.is_err() && !wrong && foreign.is_err());
+    use state::project_dispatch::{retained_finding,retained_status};
+    use state::path_components::Status;
+    let false_pass = retained_status(&Status::Pass,true,false);
+    let false_failure = retained_status(&Status::Fail,false,true);
+    let warned = retained_status(&Status::Warn,false,true);
+    let unbound = retained_finding("x","m","warning",1,true);
+    let valid = retained_finding("x","m","warning",1,false);
+    assert(!false_pass && !false_failure && warned && !unbound && valid);
+}
+
+#[cfg(verus_keep_ghost)]
 fn usage_language_examples() {
+    proof { reveal_strlit(""); }
+    let locale = state::entrypoint::usage_locale(Some(""), Some("zh"), Some("en"));
+    assert(locale@ == "zh"@);
+    let forbidden = |_input: u8| -> (out: u8) requires false, { 0 };
+    let invalid = state::entrypoint::entry(0, None, None);
+    let code = state::entrypoint::dispatch(invalid, 7u8,
+        || -> (out: u8) requires false, { 0 }, forbidden, forbidden, forbidden, forbidden,
+        forbidden, forbidden, || -> (out: u8) ensures out == 2, { 2 });
+    assert(code == 2);
     let zh = state::entrypoint::chinese_usage("zh_CN");
     let tag = state::entrypoint::chinese_usage("zh-CN");
     let fallback = state::entrypoint::chinese_usage("");
@@ -403,7 +525,37 @@ fn native_git_reader_preserves_original_identity_and_session_outcomes() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn both_streams_must_match_and_stdout_has_priority() {
+    use state::{StreamIdentity, validate_streams};
+    let out = StreamIdentity { observed: Some("out"), length: 1, expected: "out", expected_length: 1 };
+    let err = StreamIdentity { observed: Some("err"), length: 2, expected: "err", expected_length: 2 };
+    let ok = validate_streams(out, err);
+    assert(ok.is_ok());
+    let short = validate_streams(
+        StreamIdentity { observed: Some("out"), length: 1, expected: "out", expected_length: 1 },
+        StreamIdentity { observed: Some("err"), length: 1, expected: "err", expected_length: 2 },
+    );
+    assert(short.is_err());
+    let absent = validate_streams(
+        StreamIdentity { observed: None, length: 1, expected: "out", expected_length: 1 },
+        StreamIdentity { observed: Some("err"), length: 2, expected: "err", expected_length: 2 },
+    );
+    assert(absent matches Err(reason) && reason@ == "operation stream original digest"@);
+    let both = validate_streams(
+        StreamIdentity { observed: Some("err"), length: 1, expected: "out", expected_length: 1 },
+        StreamIdentity { observed: None, length: 2, expected: "err", expected_length: 2 },
+    );
+    assert(both matches Err(reason) && reason@ == "operation original differs from the actual process result"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn framed_runtime_receipts_preserve_wire_and_application_errors() {
+    let failed = state::runtime_session::session_exit(false, || -> (s: String)
+        ensures s@ == "runner exit 2"@, { "runner exit 2".to_string() });
+    assert(failed matches Err(reason) && reason@ == "runner exit 2"@);
+    let done = state::runtime_session::session_exit(true, || -> (s: String)
+        requires false, { String::new() });
+    assert(done.is_ok());
     broadcast use vstd::array::group_array_axioms;
     let decoder = |_v: &[u8]| -> (r: Result<Result<u8, String>, String>) requires false, { Ok(Ok(0)) };
     let short = state::runtime_session::runner_reply(&[65u8], decoder);
@@ -488,6 +640,12 @@ fn streams_cover_only_the_announced_bytes(stdout: usize, stderr: usize, actual: 
 
 #[cfg(verus_keep_ghost)]
 fn receipt_preserves_each_wide_timeout() {
+    let numeric = state::operation_claims::decimal_timeout(Some(9007199254740991), true);
+    let decimal = state::operation_claims::decimal_timeout(Some(9007199254740992), true);
+    let padded = state::operation_claims::decimal_timeout(Some(u64::MAX), false);
+    let overflow = state::operation_claims::decimal_timeout(None, false);
+    assert(numeric.is_none() && decimal == Some(9007199254740992u64));
+    assert(padded.is_none() && overflow.is_none());
     let absent = state::receipt_timeout::exact_observation_timeout(None);
     let small = state::receipt_timeout::exact_observation_timeout(Some(9007199254740991));
     let first = state::receipt_timeout::exact_observation_timeout(Some(9007199254740992));
@@ -562,8 +720,47 @@ fn nonfirst_output_pair_holds_worker<M: state::operation_claims::Conflict>(
 {
     let held = left.overlaps(right, paths);
     assert(held);
-    let ready = state::project_dispatch::can_dispatch(1,2,|| -> (v: bool) ensures !v { false },|| -> (v: bool) ensures v == held { held });
-    assert(!ready);
+    use state::project_dispatch::{Claim, claim};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut pending = std::collections::BTreeSet::new();
+    let mut running = std::collections::BTreeSet::new();
+    pending.insert(1usize);
+    running.insert(0usize);
+    let action = claim(&mut pending, &mut running, 1, 2, false, false, held);
+    assert(action == Claim::Wait && pending@.contains(1) && !running@.contains(1));
+}
+
+#[cfg(verus_keep_ghost)]
+fn capacity_and_failed_dependencies_change_different_sets() {
+    use state::project_dispatch::{Claim, claim, scheduler_wait};
+    use state::project_dispatch::{claim_effect,finish_or_hold};
+    let never = || -> (r:Option<u8>) requires false, { None };
+    let waiting_action = claim_effect(Claim::Wait,never,never);
+    let blocked_action = claim_effect(Claim::Block, || -> (r:Option<u8>) ensures r == Some(3u8), { Some(3) },never);
+    let held = finish_or_hold(2u8,true,|s:u8| -> (r:Result<(),String>) requires false, { Ok(()) });
+    assert(waiting_action == (None,false) && blocked_action == (Some(3u8),true));
+    assert(held == Ok::<_,String>(Some(2u8)));
+    let failed = finish_or_hold(4u8,false,|s:u8| -> (r:Result<(),String>)
+        ensures r matches Err(e) && e@ == "failed"@, { Err("failed".to_string()) });
+    assert(failed matches Err(e) && e@ == "failed"@);
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut pending = std::collections::BTreeSet::new();
+    let mut running = std::collections::BTreeSet::new();
+    pending.insert(1usize);
+    pending.insert(2usize);
+    let waiting = claim(&mut pending, &mut running, 1, 1, false, true, false);
+    let first = claim(&mut pending, &mut running, 1, 1, false, false, false);
+    let full = claim(&mut pending, &mut running, 2, 1, false, false, false);
+    let blocked = claim(&mut pending, &mut running, 2, 1, true, false, false);
+    let repeat = claim(&mut pending, &mut running, 1, 2, false, false, false);
+    assert(waiting == Claim::Wait && first == Claim::Start && full == Claim::Wait);
+    assert(blocked == Claim::Block && repeat == Claim::Wait);
+    assert(running@.contains(1) && !running@.contains(2) && !pending@.contains(2));
+    let live = scheduler_wait(1, 0, true);
+    let stalled = scheduler_wait(0, 1, false);
+    let again = scheduler_wait(0, 1, true);
+    let complete = scheduler_wait(0, 0, false);
+    assert(live == Some(true) && stalled.is_none() && again == Some(false) && complete == Some(false));
 }
 #[cfg(verus_keep_ghost)]
 fn collection_preserves_known_paths_on_rejection<M: state::operation_claims::Conflict>(
@@ -1057,6 +1254,115 @@ fn dynamic_compiler_products_belong_to_the_consumer_until_join() {
     let external = retain_for_consumer(true, false, "--crate-type=cdylib", true);
     let archive = retain_for_consumer(true, true, "--crate-type=lib", true);
     assert(needed && !standalone && !external && !archive);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn disposal_preserves_unconsumed_and_incomplete_pairs() {
+    let a = 4u8;
+    let d = 9u8;
+    let held = state::release_originals(false, "passed", true, true, Some(&a), Some(&d));
+    let missing = state::release_originals::<u8, u8>(true, "passed", true, true, Some(&a), None);
+    let complete = state::release_originals(true, "passed", true, true, Some(&a), Some(&d));
+    assert(held.is_none() && missing.is_none());
+    assert(complete == Some((&a, &d)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn original_checkout_rejects_untracked_and_hidden_changes() {
+    broadcast use vstd::array::group_array_axioms;
+    let rows = [2u8, 5, 7];
+    let exceeds = |n: &u8| -> (yes: bool) ensures yes == (*n > 3), { *n > 3 };
+    let slice: &[u8] = &rows;
+    let hit = state::first_match(slice, exceeds);
+    proof {
+        assert(slice@[0] == 2 && slice@[1] == 5);
+        if let Some(i) = hit {
+            if i > 1 { assert(exceeds.ensures((&slice[1],), false)); }
+            if i == 0 { assert(exceeds.ensures((&slice[0],), true)); }
+        } else {
+            assert(exceeds.ensures((&slice[1],), false));
+        }
+    }
+    assert(hit == Some(1usize));
+    let skip = state::hidden_index(&[83u8]);
+    let lower = state::hidden_index(&[97u8, 65]);
+    let ordinary = state::hidden_index(&[72u8]);
+    let empty = state::hidden_index(&[]);
+    assert(skip && lower && !ordinary && !empty);
+    let ok = state::unchanged_checkout("c", "c", 0, None, None);
+    let modified = state::unchanged_checkout("c", "c", 1, None, None);
+    let untracked = state::unchanged_checkout("c", "c", 0, hit, None);
+    let hidden = state::unchanged_checkout("c", "c", 0, None, hit);
+    assert(ok.is_ok() && modified.is_err() && untracked.is_err() && hidden.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
+fn missing_registered_report_must_not_fall_back_to_live_input() {
+    let missing = state::read_report((), Some(1u8), 40,
+        |_reader: (), id: u8| -> (out: Result<u64, u8>) ensures out == Err::<u64, u8>(id), { Err(id) },
+        |_reader: (), limit: u64| -> (out: Result<u64, u8>) requires false, { Ok(limit) });
+    let live = state::read_report((), None, 40,
+        |_reader: (), id: u8| -> (out: Result<u64, u8>) requires false, { Err(id) },
+        |_reader: (), limit: u64| -> (out: Result<u64, u8>) ensures out == Ok::<u64, u8>(limit), { Ok(limit) });
+    assert(missing == Err::<u64,u8>(1) && live == Ok::<u64,u8>(40));
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_limit_precedes_expansion_and_encoding_errors() {
+    let forbidden = |_value: u8| -> (out: Result<u8, String>) requires false, { Ok(0) };
+    let too_big = state::report_payload(1u8, 3, 2, "limit", Some(true), forbidden);
+    let invalid = state::report_payload(1u8, 2, 2, "limit", Some(false), forbidden);
+    let inline = state::report_payload(1u8, 2, 2, "limit", None, forbidden);
+    let expanded = state::report_payload(1u8, 2, 2, "limit", Some(true),
+        |value: u8| -> (out: Result<u8, String>) requires value == 1, ensures out == Ok::<u8,String>(8),
+        { Ok(8) });
+    assert(too_big matches Err(e) && e@ == "limit"@);
+    assert(invalid matches Err(e) && e@ == "E_COLLECTION_INPUT: unsupported report encoding"@);
+    assert(inline == Ok::<u8,String>(1) && expanded == Ok::<u8,String>(8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn command_failure_takes_precedence_over_a_closed_input_pipe() {
+    use state::commands::{diagnostic_text, exchange_result};
+    let failed = exchange_result(false, Err("pipe".to_string()),
+        || -> (s: String) ensures s@ == "child"@, { "child".to_string() });
+    let pipe = exchange_result(true, Err("pipe".to_string()),
+        || -> (s: String) requires false, { String::new() });
+    let ok = exchange_result(true, Ok(()), || -> (s: String) requires false, { String::new() });
+    assert(failed matches Err(e) && e@ == "child"@);
+    assert(pipe matches Err(e) && e@ == "pipe"@);
+    assert(ok.is_ok());
+    let blank = diagnostic_text(false, "", || -> (s: String) requires false, { String::new() });
+    let empty = diagnostic_text(true, "", || -> (s: String) ensures s@ == "exit"@, { "exit".to_string() });
+    assert(blank@ == ""@ && empty@ == "exit"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_the_first_receipt_opens_a_session() {
+    let mut session = None;
+    let failed = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8, u8>)
+        ensures out == Err::<u8, u8>(9), { Err(9) });
+    assert(failed == Err::<(),u8>(9) && session.is_none());
+    let opened = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8,u8>)
+        ensures out == Ok::<u8,u8>(5), { Ok(5) });
+    assert(opened.is_ok() && session == Some(5));
+    let reused = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8,u8>)
+        requires false, { Err(8) });
+    assert(reused.is_ok() && session == Some(5));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_process_precedes_the_compactor() {
+    let absent = state::process_observation(None, |_r: u8| -> (out: Result<u8,u8>) requires false, { Err(1) });
+    let observed = state::process_observation(Some(2u8), |r: u8| -> (out: Result<u8,u8>)
+        ensures out == Ok::<u8,u8>(r), { Ok(r) });
+    let unreadable = state::process_observation(Some(3u8), |r: u8| -> (out: Result<u8,u8>)
+        ensures out == Err::<u8,u8>(r), { Err(r) });
+    assert(absent == Ok::<Option<u8>,u8>(None));
+    assert(observed == Ok::<Option<u8>,u8>(Some(2)) && unreadable == Err::<Option<u8>,u8>(3));
+    let kept = state::process_record(Some(4u8), || -> (r: Result<u8,u8>) requires false, { Err(0) });
+    let failure = state::process_record(None, || -> (r: Result<u8,u8>) ensures r == Err::<u8,u8>(7), { Err(7) });
+    assert(kept == Ok::<u8,u8>(4) && failure == Err::<u8,u8>(7));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

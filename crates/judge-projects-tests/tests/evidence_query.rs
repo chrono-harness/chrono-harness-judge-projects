@@ -7,6 +7,58 @@ use serde_json::json;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn operation_timeout_encodes_the_full_u64_without_rounding() {
+    use chrono_judge_projects::evidence_query::bind_tool_consumers;
+    let row = |seconds: serde_json::Value| {
+        serde_json::from_value(json!({
+            "method": {"operation":"test", "owner":"unit", "tool":"tool", "argv":[]},
+            "predecessors":[], "timeout_seconds":seconds, "output_limit_bytes":128
+        }))
+    };
+    for seconds in [0, 9007199254740991, 9007199254740992, u64::MAX] {
+        let op = row(json!(seconds)).unwrap();
+        let mut query = json!({});
+        bind_tool_consumers(
+            &mut query,
+            &json!({"id":"tool","version_requirements":[]}),
+            std::slice::from_ref(&op),
+        );
+        assert_eq!(query["consumers"], json!(["test"]));
+        let encoded = serde_json::to_value(op).unwrap()["timeout_seconds"].clone();
+        let expected = if seconds <= 9007199254740991 {
+            json!(seconds)
+        } else {
+            json!(seconds.to_string())
+        };
+        assert_eq!(encoded, expected);
+        assert_eq!(row(encoded).unwrap().timeout_seconds, seconds);
+    }
+    for text in [
+        "0",
+        "9007199254740991",
+        "+9007199254740992",
+        "09007199254740992",
+        "18446744073709551616",
+    ] {
+        assert!(row(json!(text)).is_err(), "{text}");
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn digest_identity_is_exact_lowercase_ascii() {
+    use chrono_judge_projects::wire::is_digest;
+    assert!(is_digest(&"0123456789abcdef".repeat(4)));
+    assert!(!is_digest(&"0".repeat(63)));
+    assert!(!is_digest(&"0".repeat(65)));
+    for ch in ["A", "g", "/", ":", " ", "\n"] {
+        assert!(!is_digest(&format!("{}{ch}", "0".repeat(63))));
+    }
+    assert!(!is_digest(&format!("{}\u{e9}", "0".repeat(62))));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn result_queries_keep_the_native_wire_shape_and_outcome() {
     let mut raw = json!({"plan":"p", "tests":{"test:t":"passed"}, "selected":["test:t"],
         "executed":[{"operation":"run","status":"passed","original":{"path":"receipt"}}],
@@ -331,14 +383,21 @@ fn native_collection_requires_the_prepared_gather_and_exact_manifest() {
             manifest["sha256"].as_str().unwrap(),
             |p| match p {
                 "ci" => Ok(ci.clone()),
+                "gather" if !registered => panic!("unregistered data must not be read"),
                 "gather" if !corrupt => Ok(gather_bytes.clone()),
                 _ => Ok(Vec::new()),
             },
         )
     };
     assert_eq!(run(&gather, true, false).unwrap(), Some(vec![source]));
-    assert!(run(&gather, false, false).is_err());
-    assert!(run(&gather, true, true).is_err());
+    assert_eq!(
+        run(&gather, false, false).unwrap_err(),
+        "E_COLLECTION_INPUT: unregistered preparation original"
+    );
+    assert_eq!(
+        run(&gather, true, true).unwrap_err(),
+        "E_COLLECTION_INPUT: preparation original digest differs"
+    );
     for pointer in [
         "/result/candidate",
         "/result/manifest_sha256",
@@ -461,6 +520,14 @@ fn retained_unit_declarations_bind_the_platform_and_effective_plan() {
     assert!(check_unit_declarations(&platform, &platform, &effective, &stale).is_err());
     assert!(check_unit_declarations(&json!(null), &json!(null), &effective, &effective).is_err());
     assert!(check_unit_declarations(&platform, &platform, &json!(null), &json!(null)).is_err());
+    assert_eq!(
+        check_unit_declarations(&stale, &platform, &stale, &effective).unwrap_err(),
+        "E_COLLECTION_INPUT: original platform unit declaration differs"
+    );
+    assert_eq!(
+        check_unit_declarations(&platform, &platform, &json!([]), &json!([])).unwrap_err(),
+        "E_COLLECTION_INPUT: original route unit declaration differs"
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -492,6 +559,19 @@ fn project_view_uses_the_interpreted_candidate_for_root_and_fragment_operations(
     for invalid in [json!(null), json!([])] {
         reply["projects"] = invalid;
         assert!(Registry::from_reply(reply.clone()).is_err());
+    }
+    let mut incomplete = reply.clone();
+    incomplete["view"]["candidate"]["judges"] = json!(null);
+    incomplete["view"]["candidate"]["projects"] = json!([]);
+    for missing in ["effective projects", "judges", "projects"] {
+        assert_eq!(
+            Registry::from_reply(incomplete.clone()).err().unwrap(),
+            format!("E_PROTOCOL: registration project view missing {missing}")
+        );
+        incomplete["projects"] = projected.clone();
+        if missing == "judges" {
+            incomplete["view"]["candidate"]["judges"] = json!({});
+        }
     }
     reply.as_object_mut().unwrap().remove("projects");
     assert!(Registry::from_reply(reply).is_err());
@@ -551,6 +631,17 @@ fn operation_result_streams_round_trip_through_the_runner_receipt_boundary() {
     })
     .unwrap();
     assert_eq!(serde_json::to_value(legacy).unwrap(), original);
+    let mut mixed = packed.clone();
+    mixed["blocked"][0]["receipt"] = packed["executed"][0]["receipt"].clone();
+    mixed["blocked"][0]["receipt"]["digest"] = json!("blocked-first");
+    mixed["other"] = packed["executed"].clone();
+    let mut visited = Vec::new();
+    let failure = restore_results_with(mixed, |record| {
+        visited.push(record["digest"].clone());
+        Err("original missing".into())
+    });
+    assert_eq!(failure.unwrap_err(), "original missing");
+    assert_eq!(visited, [json!("blocked-first")]);
     assert_eq!(
         restore_results_with(packed, |_| Err("incorrect stream digest".into())).unwrap_err(),
         "incorrect stream digest"

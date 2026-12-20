@@ -17,6 +17,147 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+/// Require every supplied observation, in particular before accepting retained evidence.
+pub fn require_all<'a>(facts: &[bool], error: &'a str) -> (out: Result<(), &'a str>)
+    ensures out.is_ok() == (forall|i:int| 0 <= i < facts.len() ==> #[trigger] facts[i]),
+        out.is_err() ==> out == Err::<(), &str>(error),
+{
+    let mut i = 0;
+    while i < facts.len()
+        invariant i <= facts.len(), forall|j:int| 0 <= j < i ==> #[trigger] facts[j],
+        decreases facts.len() - i,
+    {
+        if !facts[i] { assert(!facts[i as int]); return Err(error); }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Choose the single permitted effect without evaluating the other branch.
+pub fn branch<T,F,G>(condition: bool, yes: F, no: G) -> (out: T)
+    where F: FnOnce() -> T, G: FnOnce() -> T,
+    requires condition ==> yes.requires(()), !condition ==> no.requires(()),
+    ensures if condition { yes.ensures((),out) } else { no.ensures((),out) },
+{
+    if condition { yes() } else { no() }
+}
+#[verifier::prophetic]
+pub open spec fn completed_steps<S, E, F: Fn(S, usize) -> Result<S, E>>(
+    step: F, start: S, states: Seq<S>,
+) -> bool {
+    states.len() > 0 && states[0] == start
+        && forall|i: usize| i + 1 < states.len() ==> #[trigger]
+            step.ensures((states[i as int], i), Ok(states[i + 1]))
+}
+
+/// Thread one state through each registered position. No later effect can replace the first error.
+pub fn try_steps<S, E, F>(start: S, count: usize, step: F) -> (out: Result<S, E>)
+    where F: Fn(S, usize) -> Result<S, E>,
+    requires forall|state: S, i: usize| i < count ==> #[trigger] step.requires((state, i)),
+    ensures exists|states: Seq<S>| #[trigger] completed_steps(step, start, states)
+        && match out {
+            Ok(last) => states.len() == count + 1 && states.last() == last,
+            Err(error) => states.len() <= count
+                && step.ensures((states.last(), (states.len() - 1) as usize), Err(error)),
+        },
+{
+    let mut state = start;
+    let ghost mut states = seq![start];
+    let mut index = 0;
+    while index < count
+        invariant index <= count, states.len() == index + 1, states.last() == state,
+            completed_steps(step, start, states),
+            forall|s: S, i: usize| i < count ==> #[trigger] step.requires((s, i)),
+        decreases count - index,
+    {
+        let next = step(state, index);
+        assert(step.ensures((state, index), next));
+        match next {
+            Err(error) => {
+                assert(completed_steps(step, start, states));
+                return Err(error);
+            }
+            Ok(value) => {
+                proof {
+                    let extended = states.push(value);
+                    assert forall|i: usize| i + 1 < extended.len() implies #[trigger]
+                        step.ensures((extended[i as int], i), Ok(extended[i + 1])) by {
+                        if i < index { assert(step.ensures((states[i as int], i), Ok(states[i + 1]))); }
+                    }
+                    states = extended;
+                }
+                state = value;
+            }
+        }
+        index += 1;
+    }
+    assert(completed_steps(step, start, states));
+    Ok(state)
+}
+
+/// Walk the actual slice in order and retain the index of the first positive observation.
+pub fn first_match<'a, T, F>(rows: &'a [T], matches_row: F) -> (found: Option<usize>)
+    where F: Fn(&'a T) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==> #[trigger] matches_row.requires((&rows[i],)),
+    ensures match found {
+        Some(i) => i < rows.len() && matches_row.ensures((&rows[i as int],), true)
+            && forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
+        None => forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.ensures((&rows[j],), false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j: int| 0 <= j < rows.len() ==> #[trigger] matches_row.requires((&rows[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] matches_row.ensures((&rows[j],), false),
+        decreases rows.len() - i,
+    {
+        if matches_row(&rows[i]) { return Some(i); }
+        i += 1;
+    }
+    None
+}
+
+pub fn process_observation<R, T, E, F>(receipt: Option<R>, observe: F) -> (out: Result<Option<T>, E>)
+    where F: FnOnce(R) -> Result<T, E>,
+    requires forall|r: R| receipt == Some(r) ==> #[trigger] observe.requires((r,)),
+    ensures match receipt {
+        None => out == Ok::<Option<T>, E>(None),
+        Some(r) => exists|result: Result<T, E>| #[trigger] observe.ensures((r,), result)
+            && out == match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) },
+    },
+{
+    let Some(r) = receipt else { return Ok(None); };
+    let result = observe(r);
+    assert(observe.ensures((r,), result));
+    match result { Ok(record) => Ok(Some(record)), Err(e) => Err(e) }
+}
+
+pub(crate) fn link_field(forward: bool, field: &str) -> (key: &str)
+    ensures key@ == if forward { field@ } else { "tests_for"@ },
+{
+    if forward { field } else { "tests_for" }
+}
+
+pub(crate) enum PairError { Link, Language }
+
+pub(crate) fn admit_pair(reciprocal: bool, language: bool) -> (result: Result<(), PairError>)
+    ensures result.is_ok() == (reciprocal && language),
+        (result == Err::<(), PairError>(PairError::Link)) == !reciprocal,
+        (result == Err::<(), PairError>(PairError::Language)) == (reciprocal && !language),
+{
+    if !reciprocal { return Err(PairError::Link); }
+    if !language { return Err(PairError::Language); }
+    Ok(())
+}
+
+pub(crate) fn owned_file<F: FnOnce() -> bool>(exclusive: bool, is_file: F) -> (accepted: bool)
+    requires exclusive ==> is_file.requires(()),
+    ensures !exclusive ==> !accepted, exclusive ==> is_file.ensures((), accepted),
+{
+    exclusive && is_file()
+}
+
 /// String ordering compares contents, including when two allocations hold the same text.
 pub proof fn string_order_compares_text()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
@@ -359,9 +500,11 @@ pub(crate) struct Columns<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl RegistryColumns for Columns<'_> {
+    // verus-boundary e6e89cec57e1be67257ce1c7dc068b0da53ff7965b5142b07e3dab7a34217702 Read the length of the decoded JSON registry array.
     fn len(&self) -> usize {
         self.rows.len()
     }
+    // verus-boundary 1758c5ad69e1d0864743d920bfff4e48e46e4ba683ed8ba6dd8cdfd0f72cf804 Expose a named JSON cell to lookup_row without converting its value.
     fn get(&self, row: usize, col: usize) -> Option<&str> {
         self.names
             .get(col)
@@ -370,6 +513,7 @@ impl RegistryColumns for Columns<'_> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c2b1159b596e6dc16d781b7a3f85384249a47c29355b8f6bac9822beac897142 Map the index returned by lookup_row to the original borrowed JSON row.
 pub(crate) fn registered_row<'a>(
     rows: &'a [Value],
     columns: &[&str],
@@ -389,23 +533,30 @@ pub(crate) fn registered_row<'a>(
 
 /// CI and full visit the same registry rows in declaration order.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6d90d1fd5eef77e0749894fbdfa171869ebe2814e69015aac946f208773fc8d9 Supply registry arrays and the owner visitor to try_steps and selects_owner in declaration order.
 pub(crate) fn selected_pairs<'a>(
     registry: &'a Value,
     owners: &BTreeSet<String>,
     mut visit: impl FnMut(&'a [Value], &str, &str, &'a Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    for (rows, prefix, field) in [
+    let groups = [
         ("projects", "project", "test_project"),
         ("scripts", "script", "test_script"),
-    ] {
+    ];
+    try_steps(&mut visit, groups.len(), |visit, i| {
+        let (rows, prefix, field) = groups[i];
         let rows = registry[rows].as_array().unwrap();
-        for row in rows {
-            if selects_owner(owners, prefix, row["id"].as_str().unwrap()) {
-                visit(rows, prefix, field, row)?;
-            }
-        }
-    }
-    Ok(())
+        try_steps(visit, rows.len(), |visit, j| {
+            let row = &rows[j];
+            branch(
+                selects_owner(owners, prefix, row["id"].as_str().unwrap()),
+                || visit(rows, prefix, field, row),
+                || Ok(()),
+            )?;
+            Ok(visit)
+        })
+    })
+    .map(|_| ())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -416,21 +567,20 @@ struct RegistryLinks<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl verified_languages::PairTable for RegistryLinks<'_> {
+    // verus-boundary e6e89cec57e1be67257ce1c7dc068b0da53ff7965b5142b07e3dab7a34217702 Supply the actual number of rows to the unique link proof.
     fn len(&self) -> usize {
         self.rows.len()
     }
 
+    // verus-boundary df948fc61ae7c0266b821af0843b7e8db559b474d9c50d118f2bb1695c0f9e77 Read the JSON field chosen by link_field from the requested row.
     fn link(&self, index: usize, forward: bool) -> Option<&str> {
-        let field = if forward {
-            self.test_field
-        } else {
-            "tests_for"
-        };
+        let field = link_field(forward, self.test_field);
         self.rows[index][field].as_str()
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c69cc5b081d52270b4c21296657a8a65ba166a0d23117cc9a99c49f1583aec9c Decode registry fields for lookup_pair, dedicated_pair and admit_pair and render their error variants.
 pub(crate) fn dedicated_pair<'a>(
     registry: &Value,
     collection: &'a [Value],
@@ -462,7 +612,7 @@ pub(crate) fn dedicated_pair<'a>(
         rows: collection,
         test_field,
     };
-    if !verified_languages::dedicated_pair(
+    let reciprocal = verified_languages::dedicated_pair(
         &links,
         prefix,
         prod_id,
@@ -471,30 +621,31 @@ pub(crate) fn dedicated_pair<'a>(
         test["tests_for"].as_str(),
         production["kind"].as_str(),
         test["kind"].as_str(),
-    ) {
-        return Err(format!(
-            "E_TEST_PAIR: nonreciprocal/shared dedicated pair {prefix}:{prod_id} and {prefix}:{test_id}"
-        ));
-    }
+    );
     let implementation = &production["language"];
     let testing = &test["language"];
-    if !verified_languages::registered_test_language(
+    let language = verified_languages::registered_test_language(
         registry["schema_version"].as_u64(),
         implementation.as_str(),
         testing.as_str(),
-    ) {
-        let entry = &test["actions"]["execute"];
-        return Err(format!(
+    );
+    admit_pair(reciprocal, language).map_err(|error| match error {
+        PairError::Link => format!(
+            "E_TEST_PAIR: nonreciprocal/shared dedicated pair {prefix}:{prod_id} and {prefix}:{test_id}"
+        ),
+        PairError::Language => format!(
             "E_TEST_LANGUAGE: {prefix}:{prod_id} declares {implementation}, \
              but its dedicated test {prefix}:{test_id} declares {testing} at actions.execute={entry}; \
-             require the same language or the declared shell-to-python exception"
-        ));
-    }
+             require the same language or the declared shell-to-python exception",
+            entry = &test["actions"]["execute"]
+        ),
+    })?;
     Ok((production, test))
 }
 
 /// Check the files and reciprocal pairs owned by definitions reached in the registered graph.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 25710616a8363404e523ea09ffcaa6296c690a9ce42e7ac111d0b686194b6ef8 Decode Filemap rows for selected_pairs, owned_file, artifact_matches and require_all with native file observations.
 pub(crate) fn check<'a>(
     root: &Path,
     registry: &Value,
@@ -506,14 +657,14 @@ pub(crate) fn check<'a>(
 ) -> Result<(), String> {
     let files = filemap["files"].as_array().unwrap();
     let registered = |path: &str, owner: &str| -> Result<(), String> {
-        if registered_row(files, &["path", "owner"], &[path, owner], true).is_none()
-            || !root.join(path).is_file()
-        {
-            return Err(format!(
-                "E_TEST_PAIR: missing/exclusive owner {owner}: {path}"
-            ));
-        }
-        Ok(())
+        require_all(
+            &[owned_file(
+                registered_row(files, &["path", "owner"], &[path, owner], true).is_some(),
+                || root.join(path).is_file(),
+            )],
+            "E_TEST_PAIR",
+        )
+        .map_err(|e| format!("{e}: missing/exclusive owner {owner}: {path}"))
     };
     let edge = |from: &str, kind: &str, to: &str| {
         registered_row(
@@ -533,76 +684,83 @@ pub(crate) fn check<'a>(
         let (production, test) = dedicated_pair(registry, collection, prefix, test_field, row)?;
         let prod_id = production["id"].as_str().unwrap();
         let test_id = test["id"].as_str().unwrap();
-        if !edge(
-            &format!("{prefix}:{prod_id}"),
-            "test-execution",
-            &format!("test:{test_id}"),
-        ) {
-            return Err("E_TEST_PAIR: missing explicit pair execution edge".into());
-        }
-        for identity in tests_for_owner
-            .get(format!("{prefix}:{test_id}").as_str())
-            .into_iter()
-            .flatten()
-        {
-            if !edge(&format!("{prefix}:{prod_id}"), "test-execution", identity) {
-                return Err(format!(
-                    "E_TEST_PAIR: missing explicit group execution edge {identity}"
-                ));
-            }
-        }
-        for member in [production, test] {
+        let producer = owner_key(prefix, prod_id);
+        require_all(
+            &[edge(
+                &producer,
+                "test-execution",
+                &owner_key("test", test_id),
+            )],
+            "E_TEST_PAIR: missing explicit pair execution edge",
+        )?;
+        let group = tests_for_owner
+            .get(owner_key(prefix, test_id).as_str())
+            .map_or(&[][..], Vec::as_slice);
+        try_steps((), group.len(), |(), i| {
+            require_all(
+                &[edge(&producer, "test-execution", group[i])],
+                "E_TEST_PAIR",
+            )
+            .map_err(|e| format!("{e}: missing explicit group execution edge {}", group[i]))
+        })?;
+        let members = [production, test];
+        try_steps((), members.len(), |(), i| -> Result<(), String> {
+            let member = members[i];
             let owner = member["id"].as_str().unwrap();
-            if prefix == "script" {
-                let path = member["path"].as_str().unwrap();
-                registered(path, owner)?;
-                if registered_row(collection, &["path"], &[path], true).is_none() {
-                    return Err("E_TEST_PAIR: shared script path".into());
-                }
-            }
-            // Legacy paths remain optional opaque owned inputs. No language parsing,
-            // ancestor discovery or inferred output directory belongs to this judge.
-            for field in ["manifest", "lockfile"] {
-                if let Some(path) = member[field].as_str() {
+            branch(
+                prefix == "script",
+                || {
+                    let path = member["path"].as_str().unwrap();
                     registered(path, owner)?;
-                }
-            }
+                    require_all(
+                        &[registered_row(collection, &["path"], &[path], true).is_some()],
+                        "E_TEST_PAIR: shared script path",
+                    )
+                    .map_err(String::from)
+                },
+                || Ok(()),
+            )?;
+            let fields = ["manifest", "lockfile"];
+            try_steps((), fields.len(), |(), k| {
+                process_observation(member[fields[k]].as_str(), |path| registered(path, owner))
+                    .map(|_| ())
+            })?;
             let owned: Vec<_> = files.iter().filter(|f| f["owner"] == owner).collect();
-            if owned.is_empty() {
-                return Err(format!(
-                    "E_TEST_PAIR: project {owner} has no registered files"
-                ));
-            }
-            for file in owned {
-                registered(file["path"].as_str().unwrap(), owner)?;
-            }
-            for artifact in artifacts.iter().filter(|a| a["owner"] == owner) {
-                let path = artifact["path"].as_str().unwrap();
-                if files.iter().any(|f| {
+            require_all(&[!owned.is_empty()], "E_TEST_PAIR")
+                .map_err(|e| format!("{e}: project {owner} has no registered files"))?;
+            try_steps((), owned.len(), |(), k| {
+                registered(owned[k]["path"].as_str().unwrap(), owner)
+            })?;
+            let outputs: Vec<_> = artifacts.iter().filter(|a| a["owner"] == owner).collect();
+            try_steps((), outputs.len(), |(), k| {
+                let path = outputs[k]["path"].as_str().unwrap();
+                let input = first_match(files, |f| {
                     artifact_matches(f["path"].as_str().unwrap().as_bytes(), path.as_bytes())
-                }) {
-                    return Err(format!(
-                        "E_TEST_PAIR: generated output contains registered input: {path}"
-                    ));
-                }
-                for other in artifacts.iter().filter(|a| a["owner"] != owner) {
-                    let other_path = other["path"].as_str().unwrap();
-                    if artifact_matches(path.as_bytes(), other_path.as_bytes())
-                        || artifact_matches(other_path.as_bytes(), path.as_bytes())
-                    {
-                        return Err(format!(
-                            "E_TEST_PAIR: overlapping registered outputs: {path}, {other_path}"
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
+                });
+                require_all(&[input.is_none()], "E_TEST_PAIR").map_err(|e| {
+                    format!("{e}: generated output contains registered input: {path}")
+                })?;
+                let overlap = first_match(artifacts, |a| {
+                    let other = a["path"].as_str().unwrap().as_bytes();
+                    a["owner"] != owner
+                        && (artifact_matches(path.as_bytes(), other)
+                            || artifact_matches(other, path.as_bytes()))
+                });
+                process_observation(overlap, |n| {
+                    Err::<(), String>(format!(
+                        "E_TEST_PAIR: overlapping registered outputs: {path}, {}",
+                        artifacts[n]["path"].as_str().unwrap()
+                    ))
+                })
+                .map(|_| ())
+            })
+        })
     })
 }
 
 /// The checked method supplies the helper owner and the original process supplies its argv.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8177abc29b3a1ad16eec693ee18fb0240465ef44c89344567ff7864a9e2c4f76 Translate registered_assertion_language errors to diagnostics with the original argv and receipt.
 pub(crate) fn assertion_language(
     registry: &Value,
     production: &str,
