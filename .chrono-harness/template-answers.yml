@@ -105,7 +105,7 @@ strict_host_adapters:
     verus_macro_crate: vstd
 tool_install_channels: pinned
 tool_versions:
-    chrono-ci: v0.2.1
+    chrono-ci: v0.2.2
     chrono-harness: v0.2.0
     chrono-inputs: v0.2.1
     chrono-judge-ci: v0.2.0
