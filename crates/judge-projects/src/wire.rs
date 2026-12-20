@@ -11,6 +11,25 @@ use super::pair_checks;
 use crate::pair_checks;
 
 verus! {
+pub fn lookup_program<T,E,P,S>(absolute: bool, separator: bool, direct: P, search: S)
+    -> (out: Result<Option<T>,E>)
+    where P: FnOnce() -> Option<T>, S: FnOnce() -> Result<Option<T>,E>,
+    requires (absolute || separator) ==> direct.requires(()),
+        (!absolute && !separator) ==> search.requires(()),
+    ensures if absolute || separator {
+        out matches Ok(path) && direct.ensures((), path)
+    } else { search.ensures((), out) },
+{
+    if absolute || separator { Ok(direct()) } else { search() }
+}
+
+pub fn regular_file<T,E,F,I>(regular: bool, read: F, invalid: I) -> (out: Result<T,E>)
+    where F: FnOnce() -> Result<T,E>, I: FnOnce() -> E,
+    requires regular ==> read.requires(()), !regular ==> invalid.requires(()),
+    ensures if regular { read.ensures((),out) } else { out matches Err(e) && invalid.ensures((),e) },
+{
+    if regular { read() } else { Err(invalid()) }
+}
 pub open spec fn hex_byte(c: u8) -> bool {
     (48 <= c <= 57) || (97 <= c <= 102)
 }
@@ -425,6 +444,7 @@ impl Request {
 
 /// Resolve the invocation name before the native process service is available.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2a92a8fe3a9a653078acc1bf718d9bbe4578acea1c8cf0339511b8c5832721fc Supply Unix PATH entries, the native file predicate and explicit path to lookup_program and first_match.
 pub(crate) fn resolve_program(
     root: &Path,
     program: &str,
@@ -432,34 +452,46 @@ pub(crate) fn resolve_program(
 ) -> Result<PathBuf, String> {
     let root = std::path::absolute(root).map_err(|error| error.to_string())?;
     let path = Path::new(program);
-    let candidate = if path.is_absolute() || program.contains('/') {
-        Some(root.join(path)).filter(|p| p.is_file())
-    } else {
-        let search = search
-            .map(std::ffi::OsString::from)
-            .or_else(|| std::env::var_os("PATH"))
-            .ok_or("PATH is missing")?;
-        std::env::split_paths(&search)
-            .map(|dir| root.join(dir).join(program))
-            .find(|p| p.is_file())
-    };
+    let candidate = lookup_program(
+        path.is_absolute(),
+        program.contains('/'),
+        || Some(root.join(path)).filter(|p| p.is_file()),
+        || -> Result<_, String> {
+            let search = search
+                .map(std::ffi::OsString::from)
+                .or_else(|| std::env::var_os("PATH"))
+                .ok_or("PATH is missing")?;
+            let dirs: Vec<_> = std::env::split_paths(&search).collect();
+            Ok(crate::verified_state::first_match(&dirs, |dir| {
+                root.join(dir).join(program).is_file()
+            })
+            .map(|i| root.join(&dirs[i]).join(program)))
+        },
+    )?;
     candidate.ok_or_else(|| format!("executable not found: {program}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 276c07cf24d150e9d179d57a3f74e57d59a6660b6aaae5be525e08c0418465e3 Bind both metadata observations through regular_file before streaming the opened descriptor into SHA-256.
 pub(crate) fn file_identity(path: &Path) -> Result<(String, u64), String> {
     let error = |err| format!("{}: {err}", path.display());
     let invalid = || format!("not a regular input file: {}", path.display());
-    if !path.metadata().map_err(error)?.is_file() {
-        return Err(invalid());
-    }
-    let mut file = std::fs::File::open(path).map_err(error)?;
-    if !file.metadata().map_err(error)?.is_file() {
-        return Err(invalid());
-    }
-    let mut digest = digest_io::IoWrapper(Sha256::new());
-    let length = std::io::copy(&mut file, &mut digest).map_err(error)?;
-    Ok((hex::encode(digest.0.finalize()), length))
+    regular_file(
+        path.metadata().map_err(error)?.is_file(),
+        || {
+            let mut file = std::fs::File::open(path).map_err(error)?;
+            regular_file(
+                file.metadata().map_err(error)?.is_file(),
+                || {
+                    let mut digest = digest_io::IoWrapper(Sha256::new());
+                    let length = std::io::copy(&mut file, &mut digest).map_err(error)?;
+                    Ok((hex::encode(digest.0.finalize()), length))
+                },
+                invalid,
+            )
+        },
+        invalid,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

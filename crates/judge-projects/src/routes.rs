@@ -16,6 +16,30 @@ use crate::receipt::exact_observation_timeout;
 use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
+pub fn route_program<'a>(tool: Option<Option<&'a str>>, judge: Option<(Option<&'a str>, Option<&'a str>)>, fallback: &'a str)
+    -> (out: Result<(&'a str, Option<&'a str>), &'static str>)
+    ensures match tool {
+        Some(Some(p)) => out == Ok::<_, &str>((p, None)),
+        Some(None) => out matches Err(e) && e@ == "missing routes tool program"@,
+        None => match judge {
+            Some((Some(p),Some(hash))) => out == Ok::<_, &str>((p,Some(hash))),
+            Some((None,_)) => out matches Err(e) && e@ == "missing routes executable"@,
+            Some((Some(_),None)) => out matches Err(e) && e@ == "missing routes judge checksum"@,
+            None => out == Ok::<_, &str>((fallback, None)),
+        },
+    },
+{
+    match tool {
+        Some(Some(p)) => Ok((p,None)),
+        Some(None) => Err("missing routes tool program"),
+        None => match judge {
+            Some((None,_)) => Err("missing routes executable"),
+            Some((Some(_),None)) => Err("missing routes judge checksum"),
+            Some((Some(p),hash)) => Ok((p,hash)),
+            None => Ok((fallback,None)),
+        },
+    }
+}
 pub(crate) fn decimal_timeout(parsed: Option<u64>, canonical: bool) -> (out: Option<u64>)
     ensures out == match parsed {
         Some(seconds) if canonical && seconds > 9007199254740991 => Some(seconds),
@@ -285,6 +309,7 @@ pub struct Routes<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Routes<'a> {
+    // verus-boundary 8e9b7c646f8eaebf30040529f6c8fad95561155f64a8e0831c7d8305a934bddb Read registry JSON and PATH, resolve the route_program selection and pass the pinned image to bound.
     pub fn new(root: &'a Path, registry: &Registry, environment: &Value) -> Result<Self, String> {
         let name = "chrono-judge-routes";
         let tools = registry.config()["tools"]
@@ -293,29 +318,18 @@ impl<'a> Routes<'a> {
         let judges = registry.judges()["judges"]
             .as_array()
             .ok_or("missing registered judges")?;
-        let tool = tools.iter().find(|row| row["id"] == name);
-        let judge = judges.iter().find(|row| row["id"] == "routes");
-        let (program, expected) = if let Some(tool) = tool {
-            (
-                tool["program"]
-                    .as_str()
-                    .ok_or("missing routes tool program")?,
-                None,
-            )
-        } else if let Some(judge) = judge {
-            (
-                judge["executable"]
-                    .as_str()
-                    .ok_or("missing routes executable")?,
-                Some(
-                    judge["sha256"]
-                        .as_str()
-                        .ok_or("missing routes judge checksum")?,
-                ),
-            )
-        } else {
-            (name, None)
-        };
+        let tool = crate::verified_state::first_match(tools, |row| row["id"] == name);
+        let judge = crate::verified_state::first_match(judges, |row| row["id"] == "routes");
+        let (program, expected) = route_program(
+            tool.map(|i| tools[i]["program"].as_str()),
+            judge.map(|i| {
+                (
+                    judges[i]["executable"].as_str(),
+                    judges[i]["sha256"].as_str(),
+                )
+            }),
+            name,
+        )?;
         let environment: BTreeMap<String, String> =
             serde_json::from_value(environment.clone()).map_err(|e| e.to_string())?;
         let path = if expected.is_some() {

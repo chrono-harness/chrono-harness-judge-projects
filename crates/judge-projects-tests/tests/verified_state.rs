@@ -61,6 +61,19 @@ fn native_registration_rejects_missing_or_stale_inputs() {
 
 #[cfg(verus_keep_ghost)]
 fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
+    use state::operation_claims::route_program;
+    let wrong_tool = route_program(Some(None),Some((Some("p"),Some("hash"))),"default");
+    let missing_hash = route_program(None,Some((Some("p"),None)),"default");
+    let preferred = route_program(Some(Some("tool")),Some((Some("judge"),None)),"default");
+    assert(wrong_tool.is_err() && missing_hash.is_err());
+    assert(preferred matches Ok((p,None)) && p@ == "tool"@);
+    let invalid = execute_query::run_plan(1u8, Some(Err::<u8,&str>("bad")),
+        |v:u8| -> (r:u8) requires false, { v },
+        |v:u8, l:u8| -> (r:(u8,Option<String>)) requires false, { (v,None) });
+    assert(invalid matches Err(e) && e@ == "bad"@);
+    let rejected = state::path_components::regular_file(false,
+        || -> (r:Result<u8,u8>) requires false, { Ok(0) }, || -> (e:u8) ensures e == 1, { 1 });
+    assert(rejected == Err::<u8,u8>(1));
     use state::operation_claims::{route_identity, route_image};
     let absent = route_identity(None, "unit");
     let wrong = route_identity(Some("other"), "unit");
