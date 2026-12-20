@@ -123,6 +123,11 @@ fn plan_and_executable_bindings_distinguish_absence_from_mismatch() {
 
 #[cfg(verus_keep_ghost)]
 fn findings_are_consistent_with_status() {
+    let collected = state::project_dispatch::evaluate_scope(None::<u8>,7u8,
+        |v:u8| -> (r:u8) ensures r == v, { v },
+        |v:u8,d:u8| -> (r:u8) requires false, { 0 });
+    let self_assignment = state::project_dispatch::peer_assignment("unit","unit",true);
+    assert(collected == 7 && !self_assignment);
     let warn = state::project_dispatch::successful_unit("warn");
     let fail = state::project_dispatch::successful_unit("fail");
     let unknown = state::project_dispatch::successful_unit("");

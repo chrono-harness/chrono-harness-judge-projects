@@ -17,6 +17,23 @@ use verified_state::process_record;
 use super::path_components::Status;
 
 verus! {
+pub fn evaluate_scope<D,S,T,C,F>(plan:Option<D>, state:S, collect:C, run:F) -> (out:T)
+    where C:FnOnce(S)->T, F:FnOnce(S,D)->T,
+    requires plan.is_none() ==> collect.requires((state,)),
+        forall|d:D| plan == Some(d) ==> #[trigger] run.requires((state,d)),
+    ensures match plan {
+        None => collect.ensures((state,),out),
+        Some(d) => run.ensures((state,d),out),
+    },
+{
+    match plan { None => collect(state), Some(d) => run(state,d) }
+}
+
+pub fn peer_assignment(owner:&str,unit:&str,assigned:bool) -> (peer:bool)
+    ensures peer == (owner@ != unit@ && assigned),
+{
+    owner != unit && assigned
+}
 pub fn successful_unit(status:&str) -> (accepted:bool)
     ensures accepted == (status@ == "pass"@ || status@ == "warn"@),
 {
@@ -419,7 +436,9 @@ pub fn finish_or_hold<T,F:FnOnce(T)->Result<(),String>>(state:T,keep:bool,finish
     }},
 {
     if keep { return Ok(Some(state)); }
-    match finish(state) { Ok(()) => Ok(None), Err(e) => Err(e) }
+    let result = finish(state);
+    assert(finish.ensures((state,),result));
+    match result { Ok(()) => Ok(None), Err(e) => Err(e) }
 }
 
 pub fn publish_operation<T,R,F:FnOnce(T,R)->(R,Option<T>)>(state:Option<T>,row:R,publish:F)
@@ -2832,6 +2851,7 @@ pub(crate) fn assertion_helpers(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dafb5154e738bebdfebbbf1a95271c1d3a19bcaabab3c0530ba43b7dd626ef09 Project request, impact and route JSON into evaluate_scope and try_steps, emit the resulting tests and evidence using execution_status and execution_outcome.
 fn evaluate(
     req: &Request,
     response: &mut Response,
@@ -2854,24 +2874,28 @@ fn evaluate(
         .iter()
         .filter_map(|r| r.outputs.get("execution_plan"))
         .collect();
-    if plans.len() != 1 {
-        return Err("E_ROUTE_MISSING: checked execution plan".into());
-    }
+    require_all(
+        &[plans.len() == 1],
+        "E_ROUTE_MISSING: checked execution plan",
+    )?;
     let plan: Execution = serde_json::from_value(plans[0].clone()).map_err(|e| e.to_string())?;
     let routes = Routes::new(
         &req.candidate.root,
         &r,
         &req.observations["environment"]["effective"],
     )?;
-    let dispatch = if matches!(req.scope, Some(wire::Scope::Collect { .. })) {
-        routes.check(&plan)?;
-        None
-    } else {
-        Some(routes.dispatch(&plan)?)
-    };
-    if plan.binding != routes.binding(req, &inputs)? || plan.root != req.candidate.root {
-        return Err("E_PLAN_IDENTITY: endpoints/registry/context/inputs/run".into());
-    }
+    let dispatch = branch(
+        matches!(req.scope, Some(wire::Scope::Collect { .. })),
+        || routes.check(&plan).map(|_| None),
+        || routes.dispatch(&plan).map(Some),
+    )?;
+    require_all(
+        &[
+            plan.binding == routes.binding(req, &inputs)?,
+            plan.root == req.candidate.root,
+        ],
+        "E_PLAN_IDENTITY: endpoints/registry/context/inputs/run",
+    )?;
     let impact = impact::decode(
         &req.impact,
         &r.config()["protocol"],
@@ -2889,102 +2913,127 @@ fn evaluate(
         .iter()
         .map(|a| a["path"].as_str().unwrap().to_string())
         .collect();
-    let Some(dispatch) = dispatch else {
-        let (results, completion) = collect_reports(
-            req,
-            &plan,
-            &plan.selected.keys().cloned().collect(),
-            &r,
-            &inputs,
-        )?;
-        if !completion.warnings.is_empty() {
-            for source in &completion.warnings {
+    evaluate_scope(
+        dispatch,
+        response,
+        |response| {
+            let (results, completion) = collect_reports(
+                req,
+                &plan,
+                &plan.selected.keys().cloned().collect(),
+                &r,
+                &inputs,
+            )?;
+            try_steps(&mut *response, completion.warnings.len(), |response, i| {
+                let source = &completion.warnings[i];
                 wire::append_finding(
                     &mut response.status,
                     &mut response.findings,
                     Status::Warn,
                     serde_json::from_value(source["finding"].clone()).map_err(|e| e.to_string())?,
                 );
-            }
-        }
-        response.evidence.push(wire::Evidence {
-            path: completion.source.clone(),
-            sha256: completion.source_sha256.clone(),
-            kind: "full collection manifest".into(),
-        });
-        response
-            .outputs
-            .insert("tests".into(), serde_json::to_value(&results).unwrap());
-        response.outputs.insert(
-            "collected_completion".into(),
-            serde_json::to_value(completion).unwrap(),
-        );
-        response.outputs.insert(
-            "execution_boundary".into(),
-            json!({
-                "input_completeness_proven":false,
-                "retirement_certification":"unresolved: workflow-owned",
-                "collection":"contribution evidence verified; no business operations executed"
-            }),
-        );
-        return Ok(());
-    };
-    snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
-    let mut results = execute(&plan, &routes, &dispatch, routes.runner())?;
-    if let Some(wire::Scope::Unit { unit }) = &req.scope {
-        results.scope = Some(format!("unit:{unit}"));
-    }
-    wire::execution_status(&mut response.status, results.has_errors());
-    let requests = r.retirements.as_ref().map_err(Clone::clone)?;
-    let deferred = r.downstream;
-    for removed in &impact.retired_tests {
-        let target = verified_state::declared_removal(requests.get(removed), deferred)
-            .ok_or_else(|| format!("E_REQUIRED_TEST_REMOVED: {removed}"))?;
-        results.removed.insert(removed.clone(), target.clone());
-        if let Some(replacement) = target {
-            let assigned_to_peer = match &req.scope {
-                Some(wire::Scope::Unit { unit }) => req.observations["execution_units"]["units"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .any(|(owner, definition)| {
-                        owner != unit
-                            && definition["tests"]
-                                .as_array()
+                Ok::<_, String>(response)
+            })?;
+            response.evidence.push(wire::Evidence {
+                path: completion.source.clone(),
+                sha256: completion.source_sha256.clone(),
+                kind: "full collection manifest".into(),
+            });
+            response
+                .outputs
+                .insert("tests".into(), serde_json::to_value(&results).unwrap());
+            response.outputs.insert(
+                "collected_completion".into(),
+                serde_json::to_value(completion).unwrap(),
+            );
+            response.outputs.insert(
+                "execution_boundary".into(),
+                json!({
+                    "input_completeness_proven":false,
+                    "retirement_certification":"unresolved: workflow-owned",
+                    "collection":"contribution evidence verified; no business operations executed"
+                }),
+            );
+            Ok(())
+        },
+        |response, dispatch| {
+            snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
+            let mut results = execute(&plan, &routes, &dispatch, routes.runner())?;
+            results.scope = match &req.scope {
+                Some(wire::Scope::Unit { unit }) => Some(format!("unit:{unit}")),
+                _ => None,
+            };
+            wire::execution_status(&mut response.status, results.has_errors());
+            let requests = r.retirements.as_ref().map_err(Clone::clone)?;
+            let deferred = r.downstream;
+            try_steps(
+                (&mut results, &mut *response),
+                impact.retired_tests.len(),
+                |(results, response), i| -> Result<_, String> {
+                    let removed = &impact.retired_tests[i];
+                    let target = verified_state::declared_removal(requests.get(removed), deferred)
+                        .ok_or_else(|| format!("E_REQUIRED_TEST_REMOVED: {removed}"))?;
+                    results.removed.insert(removed.clone(), target.clone());
+                    process_observation(target.as_ref(), |replacement| -> Result<(), String> {
+                        let assigned_to_peer = match &req.scope {
+                            Some(wire::Scope::Unit { unit }) => req.observations["execution_units"]
+                                ["units"]
+                                .as_object()
                                 .into_iter()
                                 .flatten()
-                                .any(|test| test.as_str() == Some(replacement))
-                    }),
-                _ => false,
-            };
-            if !verified_state::replacement_covered(
-                results.tests.get(replacement),
-                assigned_to_peer,
-            ) {
-                response.outputs.insert(
-                    "tests".into(),
-                    evidence_query::pack_results(&req.candidate.root, routes.runner(), &results)?,
-                );
-                return Err(format!(
-                    "E_REQUIRED_TEST_REMOVED: replacement did not succeed: {removed}"
-                ));
-            }
-        }
-    }
-    response.outputs.insert(
-        "tests".into(),
-        evidence_query::pack_results(&req.candidate.root, routes.runner(), &results)?,
-    );
-    let helpers = assertion_helpers(r.projects(), &plan, &results)?;
-    if !helpers.is_empty() {
-        response
-            .outputs
-            .insert("assertion_helpers".into(), json!(helpers));
-    }
-    snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
-    r.evidence(&req.candidate.root, req, json!({"mode":"live"}))
-        .map_err(|e| format!("E_EVIDENCE_UNRESOLVED: post-execution {e}"))?;
-    wire::execution_outcome(results.passed())?;
-    response.outputs.insert("execution_boundary".into(),json!({"input_completeness_proven":false,"retirement_certification":"unresolved: workflow-owned"}));
-    Ok(())
+                                .any(|(owner, definition)| {
+                                    peer_assignment(
+                                        owner,
+                                        unit,
+                                        first_match(
+                                            definition["tests"]
+                                                .as_array()
+                                                .map_or(&[][..], Vec::as_slice),
+                                            |test| has_text(test.as_str(), replacement),
+                                        )
+                                        .is_some(),
+                                    )
+                                }),
+                            _ => false,
+                        };
+                        branch(
+                            verified_state::replacement_covered(
+                                results.tests.get(replacement),
+                                assigned_to_peer,
+                            ),
+                            || Ok(()),
+                            || {
+                                response.outputs.insert(
+                                    "tests".into(),
+                                    evidence_query::pack_results(
+                                        &req.candidate.root,
+                                        routes.runner(),
+                                        &results,
+                                    )?,
+                                );
+                                Err(format!(
+                                    "E_REQUIRED_TEST_REMOVED: replacement did not succeed: {removed}"
+                                ))
+                            },
+                        )
+                    })?;
+                    Ok((results, response))
+                },
+            )?;
+            response.outputs.insert(
+                "tests".into(),
+                evidence_query::pack_results(&req.candidate.root, routes.runner(), &results)?,
+            );
+            let helpers = assertion_helpers(r.projects(), &plan, &results)?;
+            response.outputs.extend(
+                (!helpers.is_empty()).then(|| ("assertion_helpers".to_owned(), json!(helpers))),
+            );
+            snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
+            r.evidence(&req.candidate.root, req, json!({"mode":"live"}))
+                .map_err(|e| format!("E_EVIDENCE_UNRESOLVED: post-execution {e}"))?;
+            wire::execution_outcome(results.passed())?;
+            response.outputs.insert("execution_boundary".into(),json!({"input_completeness_proven":false,"retirement_certification":"unresolved: workflow-owned"}));
+            Ok(())
+        },
+    )
 }
