@@ -6,7 +6,7 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::btree::btree_map_inv;
+use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
 pub open spec fn field_text(v: Option<&str>) -> Option<Seq<char>> {
@@ -242,18 +242,46 @@ pub(crate) fn unit_plan_receipt(plan: &str, expected_plan: &str, scope: Option<&
         && blocked == 0 && executed == operations
 }
 
-/// Apply the scheduler's capacity, prerequisite and live-claim observations.
-pub(crate) fn can_dispatch<W: FnOnce() -> bool, C: FnOnce() -> bool>(
-    running: usize, limit: usize, waiting: W, conflict: C,
-) -> (ready: bool)
-    requires running < limit ==> waiting.requires(()),
-        running < limit && waiting.ensures((), false) ==> conflict.requires(()),
-    ensures running >= limit ==> !ready,
-        running < limit ==> (
-            (waiting.ensures((), true) && !ready)
-            || (waiting.ensures((), false) && conflict.ensures((), !ready))),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claim { Wait, Block, Start }
+
+/// Only the coordinator may transfer a pending operation to the live set.
+pub(crate) fn claim(
+    pending: &mut std::collections::BTreeSet<usize>,
+    running: &mut std::collections::BTreeSet<usize>,
+    index: usize, limit: usize, blocked: bool, waiting: bool, conflict: bool,
+) -> (action: Claim)
+    requires btree_set_inv(old(pending)), btree_set_inv(old(running)),
+    ensures
+        btree_set_inv(final(pending)), btree_set_inv(final(running)),
+        (action == Claim::Block) == (old(pending)@.contains(index) && blocked),
+        (action == Claim::Start) == (old(pending)@.contains(index) && !blocked
+            && old(running)@.len() < limit && !waiting && !conflict && !old(running)@.contains(index)),
+        final(pending)@ == if action == Claim::Wait { old(pending)@ } else { old(pending)@.remove(index) },
+        final(running)@ == if action == Claim::Start { old(running)@.insert(index) } else { old(running)@ },
+        action == Claim::Start ==> final(running)@.len() <= limit,
 {
-    running < limit && !waiting() && !conflict()
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    if !pending.contains(&index) { return Claim::Wait; }
+    if blocked {
+        pending.remove(&index);
+        return Claim::Block;
+    }
+    if running.len() >= limit || waiting || conflict || running.contains(&index) {
+        return Claim::Wait;
+    }
+    pending.remove(&index);
+    running.insert(index);
+    Claim::Start
+}
+
+pub(crate) fn scheduler_wait(running: usize, pending: usize, progressed: bool) -> (next: Option<bool>)
+    ensures next == if running > 0 { Some(true) }
+        else if pending > 0 && !progressed { None } else { Some(false) },
+{
+    if running > 0 { Some(true) }
+    else if pending > 0 && !progressed { None }
+    else { Some(false) }
 }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -407,7 +435,31 @@ fn execute(
                 let op = &plan.operations[index];
                 let prerequisites =
                     verified_state::prerequisite_status(&op.predecessors, &statuses);
-                if prerequisites == verified_state::Prerequisites::Blocked {
+                let limit = dispatch.max_running.get();
+                let conflict = prerequisites == verified_state::Prerequisites::Passed
+                    && running.len() < limit
+                    && plan.scheduling.as_ref().is_some_and(|policy| {
+                        running.iter().any(|i: &usize| {
+                            policy.claims[&op.method.operation].overlaps(
+                                &policy.claims[&plan.operations[*i].method.operation],
+                                &routes::OutputPaths,
+                            )
+                        })
+                    });
+                let action = claim(
+                    &mut pending,
+                    &mut running,
+                    index,
+                    limit,
+                    prerequisites == verified_state::Prerequisites::Blocked,
+                    prerequisites == verified_state::Prerequisites::Waiting,
+                    conflict,
+                );
+                if action == Claim::Wait {
+                    continue;
+                }
+                progressed = true;
+                if action == Claim::Block {
                     tracing::info!(
                         event_id = "projects.operation_blocked",
                         operation = op.method.operation,
@@ -422,30 +474,8 @@ fn execute(
                     };
                     statuses.insert(row.operation.clone(), row.status.clone());
                     rows.insert(index, row);
-                    pending.remove(&index);
-                    progressed = true;
                     continue;
                 }
-                if !can_dispatch(
-                    running.len(),
-                    dispatch.max_running.get(),
-                    || prerequisites == verified_state::Prerequisites::Waiting,
-                    || {
-                        plan.scheduling.as_ref().is_some_and(|policy| {
-                            running.iter().any(|i: &usize| {
-                                policy.claims[&op.method.operation].overlaps(
-                                    &policy.claims[&plan.operations[*i].method.operation],
-                                    &routes::OutputPaths,
-                                )
-                            })
-                        })
-                    },
-                ) {
-                    continue;
-                }
-                pending.remove(&index);
-                running.insert(index);
-                progressed = true;
                 let tx = tx.clone();
                 let dispatch = tracing::dispatcher::get_default(Clone::clone);
                 let parent = tracing::Span::current();
@@ -505,7 +535,9 @@ fn execute(
                     rows.insert(index, row);
                 }
             }
-            if !running.is_empty() {
+            if scheduler_wait(running.len(), pending.len(), progressed)
+                .expect("validated operation graph has no ready work")
+            {
                 let operations: Vec<_> = running
                     .iter()
                     .map(|i| &plan.operations[*i].method.operation)
@@ -519,10 +551,6 @@ fn execute(
                 }
                 statuses.insert(row.operation.clone(), row.status.clone());
                 rows.insert(index, row);
-            } else if !pending.is_empty() && !progressed {
-                // Routes rejects cycles; a malformed retained graph is still a
-                // pre-effect error through Execution::validate.
-                unreachable!("validated operation graph has no ready work");
             }
         }
         tracing::info!(

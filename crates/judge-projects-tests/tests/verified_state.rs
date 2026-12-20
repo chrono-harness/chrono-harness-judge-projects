@@ -605,8 +605,37 @@ fn nonfirst_output_pair_holds_worker<M: state::operation_claims::Conflict>(
 {
     let held = left.overlaps(right, paths);
     assert(held);
-    let ready = state::project_dispatch::can_dispatch(1,2,|| -> (v: bool) ensures !v { false },|| -> (v: bool) ensures v == held { held });
-    assert(!ready);
+    use state::project_dispatch::{Claim, claim};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut pending = std::collections::BTreeSet::new();
+    let mut running = std::collections::BTreeSet::new();
+    pending.insert(1usize);
+    running.insert(0usize);
+    let action = claim(&mut pending, &mut running, 1, 2, false, false, held);
+    assert(action == Claim::Wait && pending@.contains(1) && !running@.contains(1));
+}
+
+#[cfg(verus_keep_ghost)]
+fn capacity_and_failed_dependencies_change_different_sets() {
+    use state::project_dispatch::{Claim, claim, scheduler_wait};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut pending = std::collections::BTreeSet::new();
+    let mut running = std::collections::BTreeSet::new();
+    pending.insert(1usize);
+    pending.insert(2usize);
+    let waiting = claim(&mut pending, &mut running, 1, 1, false, true, false);
+    let first = claim(&mut pending, &mut running, 1, 1, false, false, false);
+    let full = claim(&mut pending, &mut running, 2, 1, false, false, false);
+    let blocked = claim(&mut pending, &mut running, 2, 1, true, false, false);
+    let repeat = claim(&mut pending, &mut running, 1, 2, false, false, false);
+    assert(waiting == Claim::Wait && first == Claim::Start && full == Claim::Wait);
+    assert(blocked == Claim::Block && repeat == Claim::Wait);
+    assert(running@.contains(1) && !running@.contains(2) && !pending@.contains(2));
+    let live = scheduler_wait(1, 0, true);
+    let stalled = scheduler_wait(0, 1, false);
+    let again = scheduler_wait(0, 1, true);
+    let complete = scheduler_wait(0, 0, false);
+    assert(live == Some(true) && stalled.is_none() && again == Some(false) && complete == Some(false));
 }
 #[cfg(verus_keep_ghost)]
 fn collection_preserves_known_paths_on_rejection<M: state::operation_claims::Conflict>(
