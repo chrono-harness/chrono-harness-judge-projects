@@ -504,6 +504,28 @@ fn retained_requirements_only_bind_operations_using_the_declared_tool() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn unit_filemap_preserves_all_plans_without_copying_the_file_inventory() {
+    use chrono_judge_projects::evidence_query::unit_filemap;
+    let plans = json!({"test:first":{"operations":["test","prove"]},"test:other":{}});
+    let map = json!({"files":[{"path":"x".repeat(1024 * 1024)}],"execution_plans":plans});
+    let projected = unit_filemap(&map);
+    assert_eq!(projected, json!({"execution_plans":plans}));
+    assert!(serde_json::to_vec(&projected).unwrap().len() < 256);
+    assert_eq!(map["files"][0]["path"].as_str().unwrap().len(), 1024 * 1024);
+    for invalid in [
+        json!({}),
+        json!({"execution_plans":null}),
+        json!({"execution_plans":[]}),
+    ] {
+        assert_eq!(
+            unit_filemap(&invalid)["execution_plans"],
+            invalid["execution_plans"]
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn retained_unit_declarations_bind_the_platform_and_effective_plan() {
     use chrono_judge_projects::evidence_query::check_unit_declarations;
     let platform =

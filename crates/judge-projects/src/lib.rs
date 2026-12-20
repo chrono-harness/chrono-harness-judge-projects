@@ -1356,7 +1356,7 @@ fn collect_reports(
 /// original coordinates; only typed endpoint and declaration projections are
 /// compared with the current collection request.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5cee575737eb531d12b0cb9eef831dc3cb9c37b792f6cfdfbc359439cef6120a Adapt retained-judges, Routes, Registration and Filemap protocol fields to unit_projection, report_identity, unchanged_checkout, contribution, unit_plan_receipt, checked_process and require_all.
+// verus-boundary a58bc1594290502cea780284b9c0f8064878dfe7ee89f9eb54642d005ab85897 Adapt retained-judges, Routes, Registration and Filemap protocol fields to unit_projection, report_identity, unchanged_checkout, contribution, unit_plan_receipt, checked_process and require_all.
 fn validate_unit_report(
     originals: &mut runtime_session::Session,
     reader: &mut runtime_session::Session,
@@ -1747,7 +1747,7 @@ fn validate_unit_report(
         })
         .collect();
     let declared=routes.query("unit-declarations-v1", &json!({"request":checked.request,"effective_inputs":effective,
-        "filemap":&registrations.filemap,"projects":registrations.projects(),"test_operations":operations,"global":selected,"unit":owned}))?;
+        "filemap":evidence_query::unit_filemap(&registrations.filemap),"projects":registrations.projects(),"test_operations":operations,"global":selected,"unit":owned}))?;
     require_all(
         &[
             declared["request_id"] == checked.request.request_id,
