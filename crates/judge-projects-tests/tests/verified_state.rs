@@ -1226,6 +1226,22 @@ fn report_limit_precedes_expansion_and_encoding_errors() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn command_failure_takes_precedence_over_a_closed_input_pipe() {
+    use state::commands::{diagnostic_text, exchange_result};
+    let failed = exchange_result(false, Err("pipe".to_string()),
+        || -> (s: String) ensures s@ == "child"@, { "child".to_string() });
+    let pipe = exchange_result(true, Err("pipe".to_string()),
+        || -> (s: String) requires false, { String::new() });
+    let ok = exchange_result(true, Ok(()), || -> (s: String) requires false, { String::new() });
+    assert(failed matches Err(e) && e@ == "child"@);
+    assert(pipe matches Err(e) && e@ == "pipe"@);
+    assert(ok.is_ok());
+    let blank = diagnostic_text(false, "", || -> (s: String) requires false, { String::new() });
+    let empty = diagnostic_text(true, "", || -> (s: String) ensures s@ == "exit"@, { "exit".to_string() });
+    assert(blank@ == ""@ && empty@ == "exit"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn only_the_first_receipt_opens_a_session() {
     let mut session = None;
     let failed = state::evidence_query::ensure_session(&mut session, || -> (out: Result<u8, u8>)

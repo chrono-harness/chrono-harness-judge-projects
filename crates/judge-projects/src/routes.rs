@@ -366,6 +366,7 @@ impl<'a> Routes<'a> {
         &self.runner
     }
 
+    // verus-boundary 7049d4c0a994d67adacd9d0baf2029c9b1a9aa1ef1998aa7fb6e3ab1e3a5d357 Encode the Routes request, invoke the bound executable and decode the stream selected by reply_stream and diagnostic_text.
     pub fn query(&self, command: &str, input: &impl Serialize) -> Result<Value, String> {
         let spec = Spec {
             program: self.program.clone(),
@@ -379,13 +380,13 @@ impl<'a> Routes<'a> {
             commands::invoke(self.root, &self.runner, &spec, Some(&self.digest), &bytes)?;
         match crate::impact::reply_stream(code, &stdout, &stderr) {
             Ok(stdout) => serde_json::from_slice(stdout).map_err(|error| error.to_string()),
-            Err([]) => Err(format!("routes {command} exited {code}")),
             Err(stderr) => {
                 let diagnostic = std::str::from_utf8(stderr).map_err(|error| error.to_string())?;
-                Err(diagnostic
-                    .strip_suffix('\n')
-                    .unwrap_or(diagnostic)
-                    .to_owned())
+                Err(commands::diagnostic_text(
+                    diagnostic.is_empty(),
+                    diagnostic.strip_suffix('\n').unwrap_or(diagnostic),
+                    || format!("routes {command} exited {code}"),
+                ))
             }
         }
     }
