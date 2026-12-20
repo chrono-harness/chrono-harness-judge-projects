@@ -95,7 +95,6 @@
         "main": "dev"
       },
       "retained_inputs": ".chrono-harness/state/inputs/retained.json",
-      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
       "baseline_unit_originals": {
         "projects": {
           "commit": "4ae12e97f3574d2287e80cfdd52d1e7a91c024c4",
