@@ -631,6 +631,17 @@ fn operation_result_streams_round_trip_through_the_runner_receipt_boundary() {
     })
     .unwrap();
     assert_eq!(serde_json::to_value(legacy).unwrap(), original);
+    let mut mixed = packed.clone();
+    mixed["blocked"][0]["receipt"] = packed["executed"][0]["receipt"].clone();
+    mixed["blocked"][0]["receipt"]["digest"] = json!("blocked-first");
+    mixed["other"] = packed["executed"].clone();
+    let mut visited = Vec::new();
+    let failure = restore_results_with(mixed, |record| {
+        visited.push(record["digest"].clone());
+        Err("original missing".into())
+    });
+    assert_eq!(failure.unwrap_err(), "original missing");
+    assert_eq!(visited, [json!("blocked-first")]);
     assert_eq!(
         restore_results_with(packed, |_| Err("incorrect stream digest".into())).unwrap_err(),
         "incorrect stream digest"

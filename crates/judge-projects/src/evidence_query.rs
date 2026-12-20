@@ -14,6 +14,25 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn receipt_section(name: &str) -> (selected: bool)
+    ensures selected == (name@ == "blocked"@ || name@ == "executed"@),
+{
+    name == "executed" || name == "blocked"
+}
+
+pub(crate) fn transform_receipt<T,E,F>(encoded: bool, transform: F) -> (result: Result<Option<T>, E>)
+    where F: FnOnce() -> Result<T, E>,
+    requires encoded ==> transform.requires(()),
+    ensures if !encoded { result == Ok::<Option<T>, E>(None) }
+        else { exists|observed: Result<T, E>| #[trigger] transform.ensures((), observed)
+            && result == match observed { Ok(v) => Ok(Some(v)), Err(error) => Err(error) } },
+{
+    if !encoded { return Ok(None); }
+    let observed = transform();
+    assert(transform.ensures((), observed));
+    match observed { Ok(v) => Ok(Some(v)), Err(error) => Err(error) }
+}
+
 /// A preparation and a gather must identify the same two commits and manifest.
 pub(crate) struct GatherBinding {
     pub input_schema: bool,
@@ -209,16 +228,39 @@ pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
         .map_err(String::from)
 }
 
-/// Convert only the receipts in operation results. Other report and receipt fields are preserved.
+/// Keep the serde_json map's own order, including when a report has other fields.
 #[cfg(not(verus_keep_ghost))]
-fn receipts_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
-    result
+fn map_receipts(
+    result: &mut Value,
+    transform: impl FnMut(&mut Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let sections: Vec<_> = result
         .as_object_mut()
         .into_iter()
         .flatten()
-        .filter(|(key, _)| key.as_str() == "executed" || key.as_str() == "blocked")
-        .flat_map(|(_, rows)| rows.as_array_mut().into_iter().flatten())
-        .filter_map(|row| row.get_mut("receipt").filter(|receipt| !receipt.is_null()))
+        .filter(|(key, _)| receipt_section(key))
+        .filter_map(|(_, rows)| rows.as_array_mut())
+        .collect();
+    let count = sections.len();
+    crate::verified_state::try_steps(
+        (sections, transform),
+        count,
+        |(mut sections, transform), group| {
+            let rows = &mut sections[group];
+            let count = rows.len();
+            let (_, transform) = crate::verified_state::try_steps(
+                (rows, transform),
+                count,
+                |(rows, mut transform), i| {
+                    let receipt = rows[i].get_mut("receipt").filter(|r| !r.is_null());
+                    receipt.map(&mut transform).transpose()?;
+                    Ok::<_, String>((rows, transform))
+                },
+            )?;
+            Ok::<_, String>((sections, transform))
+        },
+    )?;
+    Ok(())
 }
 
 /// Publish a self-contained result using the Runner's lossless process encoding.
@@ -228,10 +270,11 @@ pub fn pack_results_with(
     mut compact: impl FnMut(Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let mut value = serde_json::to_value(results).map_err(|e| e.to_string())?;
-    for receipt in receipts_mut(&mut value) {
+    map_receipts(&mut value, |receipt| {
         let process = &mut receipt["process"];
         *process = compact(process.take())?;
-    }
+        Ok(())
+    })?;
     Ok(value)
 }
 
@@ -260,11 +303,12 @@ pub fn restore_results_with(
     mut value: Value,
     mut expand: impl FnMut(Value) -> Result<Value, String>,
 ) -> Result<Results, String> {
-    for receipt in receipts_mut(&mut value) {
-        if receipt["process"].get("encoding").is_some() {
-            *receipt = expand(receipt.take())?;
-        }
-    }
+    map_receipts(&mut value, |receipt| {
+        let encoded = receipt["process"].get("encoding").is_some();
+        let _ = transform_receipt(encoded, || expand(receipt.take()))?
+            .map(|expanded| *receipt = expanded);
+        Ok(())
+    })?;
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 

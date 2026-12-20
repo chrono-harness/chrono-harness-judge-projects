@@ -71,6 +71,60 @@ use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
+#[verifier::prophetic]
+pub open spec fn completed_steps<S, E, F: Fn(S, usize) -> Result<S, E>>(
+    step: F, start: S, states: Seq<S>,
+) -> bool {
+    states.len() > 0 && states[0] == start
+        && forall|i: usize| i + 1 < states.len() ==> #[trigger]
+            step.ensures((states[i as int], i), Ok(states[i + 1]))
+}
+
+/// Thread one state through each registered position. No later effect can replace the first error.
+pub fn try_steps<S, E, F>(start: S, count: usize, step: F) -> (out: Result<S, E>)
+    where F: Fn(S, usize) -> Result<S, E>,
+    requires forall|state: S, i: usize| i < count ==> #[trigger] step.requires((state, i)),
+    ensures exists|states: Seq<S>| #[trigger] completed_steps(step, start, states)
+        && match out {
+            Ok(last) => states.len() == count + 1 && states.last() == last,
+            Err(error) => states.len() <= count
+                && step.ensures((states.last(), (states.len() - 1) as usize), Err(error)),
+        },
+{
+    let mut state = start;
+    let ghost mut states = seq![start];
+    let mut index = 0;
+    while index < count
+        invariant index <= count, states.len() == index + 1, states.last() == state,
+            completed_steps(step, start, states),
+            forall|s: S, i: usize| i < count ==> #[trigger] step.requires((s, i)),
+        decreases count - index,
+    {
+        let next = step(state, index);
+        assert(step.ensures((state, index), next));
+        match next {
+            Err(error) => {
+                assert(completed_steps(step, start, states));
+                return Err(error);
+            }
+            Ok(value) => {
+                proof {
+                    let extended = states.push(value);
+                    assert forall|i: usize| i + 1 < extended.len() implies #[trigger]
+                        step.ensures((extended[i as int], i), Ok(extended[i + 1])) by {
+                        if i < index { assert(step.ensures((states[i as int], i), Ok(states[i + 1]))); }
+                    }
+                    states = extended;
+                }
+                state = value;
+            }
+        }
+        index += 1;
+    }
+    assert(completed_steps(step, start, states));
+    Ok(state)
+}
+
 /// Walk the actual slice in order and retain the index of the first positive observation.
 pub fn first_match<'a, T, F>(rows: &'a [T], matches_row: F) -> (found: Option<usize>)
     where F: Fn(&'a T) -> bool,
