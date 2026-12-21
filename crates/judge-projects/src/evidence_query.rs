@@ -14,7 +14,7 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 #[cfg(not(verus_keep_ghost))]
-use crate::pair_checks::{branch, first_match, process_observation, require_all, try_steps};
+use crate::pair_checks::{branch, process_observation, require_all, try_steps};
 
 verus! {
 pub fn projected_job<'a>(source: Option<&'a str>, destination: Option<&'a str>)
@@ -27,6 +27,56 @@ pub fn projected_job<'a>(source: Option<&'a str>, destination: Option<&'a str>)
     match (source,destination) {
         (Some(s),Some(d)) if s != d => Some((s,d)),
         _ => None,
+    }
+}
+
+pub(crate) fn ci_evidence<T>(source:Option<&str>, evidence:T) -> (selected:Option<T>)
+    ensures selected == if source matches Some(s) && s@ == "ci"@ { Some(evidence) } else { None },
+{
+    match source { Some(s) if s == "ci" => Some(evidence), _ => None }
+}
+
+pub(crate) fn native_sources<T>(rows:Option<T>) -> (out:Result<Option<T>,String>)
+    ensures match rows {
+        Some(r) => out == Ok::<_,String>(Some(r)),
+        None => out matches Err(e) && e@ == "E_COLLECTION_INPUT: invalid native unit sources"@,
+    },
+{
+    match rows { Some(r) => Ok(Some(r)), None => Err("E_COLLECTION_INPUT: invalid native unit sources".to_string()) }
+}
+
+pub(crate) fn source_digest(value:Option<&str>, valid:bool) -> (out:Option<&str>)
+    ensures out == if valid { value } else { None },
+{
+    if valid { value } else { None }
+}
+
+pub(crate) fn nonempty_name(actual:Option<&str>) -> (name:Option<&str>)
+    ensures name == match actual { Some(s) if s@ != ""@ => Some(s), _ => None },
+{
+    match actual { Some(s) if s != "" => Some(s), _ => None }
+}
+
+pub(crate) fn job_rewrite<'a>(current:Option<&str>, observed:Option<&str>,
+    unit:&'a str, collector:&str) -> (out:Option<&'a str>)
+    ensures out == if (current matches Some(c) && c@ == collector@)
+        && (observed matches Some(o) && o@ == unit@) { Some(unit) } else { None },
+{
+    match (current,observed) {
+        (Some(c),Some(o)) if c == collector && o == unit => Some(unit),
+        _ => None,
+    }
+}
+
+pub(crate) fn inherited_job<'a>(inherited:bool, unset:bool, effective:Option<&str>,
+    source:&'a str, destination:&str) -> (out:Result<&'a str,&'static str>)
+    ensures out.is_ok() == (inherited && unset && (effective matches Some(e) && e@ == destination@)),
+        out matches Ok(job) ==> job == source,
+        out matches Err(e) ==> e@ == "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs"@,
+{
+    match effective {
+        Some(e) if inherited && unset && e == destination => Ok(source),
+        _ => Err("E_COLLECTION_INPUT: Filemap job record differs from the composed inputs"),
     }
 }
 
@@ -536,7 +586,7 @@ fn preparation_original(
 /// Read the native job assignments retained by the registered CI input producer.
 /// Older and single-platform collections use their existing projection.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c9456d78c7cedf10ed8bd8bccda12d75c36d899c7e4e0c2d27a2248548d9d8a0 Project CI files into projection and gather_binding, with preparation_original supplying both checked JSON documents.
+// verus-boundary 1334397e06e863dc0593a2e03f68a25bc561d94da2a65b68545eedccdbf311c1 Use ci_evidence, gather_binding and native_sources with the prepared CI and gather originals.
 pub fn native_collection_sources(
     observations: &Value,
     manifest_path: &str,
@@ -545,7 +595,7 @@ pub fn native_collection_sources(
 ) -> Result<Option<Vec<Value>>, String> {
     let prep = &observations["preparation"]["result"];
     projection(
-        (prep["source"] == "ci").then_some(&prep["evidence"]),
+        ci_evidence(prep["source"].as_str(), &prep["evidence"]),
         |evidence| {
             let mut original =
                 |descriptor: &Value| preparation_original(prep, descriptor, &mut read);
@@ -574,11 +624,7 @@ pub fn native_collection_sources(
                             .as_array()
                             .is_some_and(|originals| originals.contains(&ci["manifest"])),
                     })?;
-                    sources
-                        .as_array()
-                        .cloned()
-                        .map(Some)
-                        .ok_or_else(|| "E_COLLECTION_INPUT: invalid native unit sources".into())
+                    native_sources(sources.as_array().cloned())
                 })
             })
         },
@@ -588,7 +634,7 @@ pub fn native_collection_sources(
 /// Bind a unit's platform and job to its original report, transported input pair
 /// and immutable acquisition. Both the first collection and completed replay use this entry.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 15cc615bf4c671abd6faa18a7e416e32e8c7e8f5e0a9603fe3db0615f12c0d07 Decode preparation context and transport JSON and submit all acquisition observations to native_binding.
+// verus-boundary 70926a56bf88a10f028d697ff46b181fb9cdc6dd0ea222943b47805b1565c1fb Decode context and transport JSON for first_and_unique, source_digest, nonempty_name and native_binding.
 pub fn native_unit_source<'a>(
     sources: &'a [Value],
     unit: &str,
@@ -598,18 +644,16 @@ pub fn native_unit_source<'a>(
     report: &Value,
 ) -> Result<&'a Value, String> {
     let error = "E_COLLECTION_INPUT: native unit source differs";
-    let index = first_match(sources, |row| row["unit"] == unit).ok_or(error)?;
+    let (index, unique) =
+        crate::first_and_unique(sources, |row| consumer(row["unit"].as_str(), unit))
+            .ok_or(error)?;
     let source = &sources[index];
     let pair = &source["pair"];
-    let digest = pair["sha256"]
-        .as_str()
-        .filter(|s| crate::wire::is_digest(s))
-        .ok_or(error)?;
+    let observed = pair["sha256"].as_str();
+    let digest =
+        source_digest(observed, observed.is_some_and(crate::wire::is_digest)).ok_or(error)?;
     let path = pair["path"].as_str().ok_or(error)?;
-    let job = source["job"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .ok_or(error)?;
+    let job = nonempty_name(source["job"].as_str()).ok_or(error)?;
     let observations = &report["request"]["observations"];
     let prep = &observations["preparation"];
     let context_bytes =
@@ -617,7 +661,7 @@ pub fn native_unit_source<'a>(
     let context: Value = serde_json::from_slice(&context_bytes).map_err(|e| e.to_string())?;
     require_all(
         &[native_binding(
-            first_match(&sources[index + 1..], |row| row["unit"] == unit).is_none(),
+            unique,
             context["retained_inputs"] == path,
             source["report"] == json!({"path":report_path,"sha256":report_sha256}),
             !transport.is_null(),
@@ -639,7 +683,7 @@ pub fn native_unit_source<'a>(
 /// Restore only a recorded CI acquisition-job projection. Registration validates
 /// the returned document's complete identity against the original unit report.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 732cfdf1a12ade6f4f568ff34833278c9ce926da25c1942d4807599664b61be6 Read composition originals and project the two endpoint environments through try_steps, jobs_match and require_all.
+// verus-boundary df1c23bb702c668fd8c484d9696d5613b955015aa31a3c72a320d23187063e8c Supply composition originals to first_and_unique and job_rewrite for the two checked endpoint projections.
 pub fn composed_unit_inputs(
     collection: &Value,
     unit: &Value,
@@ -706,31 +750,29 @@ pub fn composed_unit_inputs(
     )
     .map_err(mismatch)?;
     let source_path = pair_path(unit)?;
-    let digest = unit_artifacts[&source_path]["sha256"]
-        .as_str()
-        .filter(|s| crate::wire::is_digest(s))
-        .ok_or(error)?;
+    let observed_digest = unit_artifacts[&source_path]["sha256"].as_str();
+    let digest = source_digest(
+        observed_digest,
+        observed_digest.is_some_and(crate::wire::is_digest),
+    )
+    .ok_or(error)?;
     let sources = receipt["originals"].as_array().ok_or(error)?;
-    let belongs = |row: &Value| row["unit_job"]["unit"] == name;
-    let index = first_match(sources, belongs).ok_or(error)?;
+    let (index, unique) = crate::first_and_unique(sources, |row| {
+        consumer(row["unit_job"]["unit"].as_str(), name)
+    })
+    .ok_or(error)?;
     let source = &sources[index];
     require_all(
         &[
-            first_match(&sources[index + 1..], belongs).is_none(),
+            unique,
             source["source"] == json!({"path":source_path, "sha256":digest}),
             source["retained"]["sha256"] == source["source"]["sha256"],
         ],
         error,
     )
     .map_err(|e| format!("{e}: composed unit original differs"))?;
-    let job = source["unit_job"]["job"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or(error)?;
-    let collector = receipt["collection_job"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or(error)?;
+    let job = nonempty_name(source["unit_job"]["job"].as_str()).ok_or(error)?;
+    let collector = nonempty_name(receipt["collection_job"].as_str()).ok_or(error)?;
     let entries = [(unit, job), (collection, collector)];
     try_steps((), entries.len(), |(), i| {
         let (entry, identity) = entries[i];
@@ -768,15 +810,14 @@ pub fn composed_unit_inputs(
                     try_steps(&mut *expected, fields.len(), |expected, j| {
                         let field = fields[j];
                         let value = &mut expected["endpoints"][endpoint][field]["GITHUB_JOB"];
-                        require_all(
-                            &[
-                                *value == collector,
-                                observed["endpoints"][endpoint][field]["GITHUB_JOB"] == job,
-                            ],
-                            error,
+                        let replacement = job_rewrite(
+                            value.as_str(),
+                            observed["endpoints"][endpoint][field]["GITHUB_JOB"].as_str(),
+                            job,
+                            collector,
                         )
-                        .map_err(|e| format!("{e}: effective job projection differs"))?;
-                        *value = json!(job);
+                        .ok_or_else(|| format!("{error}: effective job projection differs"))?;
+                        *value = json!(replacement);
                         Ok::<_, String>(expected)
                     })?;
                     Ok::<_, String>(())
@@ -793,7 +834,7 @@ pub fn composed_unit_inputs(
 /// Compare Filemap's complete global provenance at the job of the retained unit.
 /// The caller has already bound the two effective input environments to the Inputs receipt.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e3140f477b9d68af5934773c3baeaf3bf17260b41f5f8bc2b4c3999a8502e169 Adapt Filemap records to projected_job and try_steps, with scoped replay selected by branch.
+// verus-boundary bb506fa3927920d664a179ffba33b2985fb58b5a9021198698e1331f897eb11f Adapt Filemap observations to projected_job and inherited_job after choosing scoped replay or local projection.
 pub fn composed_unit_impact(
     impact: &Value,
     collected: &Value,
@@ -820,15 +861,14 @@ pub fn composed_unit_impact(
                         .and_then(|r| r.get_mut(side))
                         .and_then(|side| side.get_mut("value"));
                     process_observation(value, |value| {
-                        require_all(
-                            &[
-                                value["inherit"] == true,
-                                value["value"].is_null(),
-                                value["effective"] == destination,
-                            ],
-                            "E_COLLECTION_INPUT: Filemap job record differs from the composed inputs",
+                        let job = inherited_job(
+                            value["inherit"] == true,
+                            value["value"].is_null(),
+                            value["effective"].as_str(),
+                            source,
+                            destination,
                         )?;
-                        value["effective"] = json!(source);
+                        value["effective"] = json!(job);
                         Ok::<_, String>(())
                     })
                 })?;
