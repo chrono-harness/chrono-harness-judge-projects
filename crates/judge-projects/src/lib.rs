@@ -14,7 +14,11 @@ use pair_checks::{branch, first_match, process_observation, require_all, try_ste
 use verified_state::process_record;
 
 #[cfg(verus_keep_ghost)]
+use super::Prerequisites;
+#[cfg(verus_keep_ghost)]
 use super::path_components::Status;
+#[cfg(not(verus_keep_ghost))]
+use verified_state::Prerequisites;
 
 verus! {
 pub fn evaluate_scope<D,S,T,C,F>(plan:Option<D>, state:S, collect:C, run:F) -> (out:T)
@@ -478,6 +482,46 @@ pub(crate) fn claim(
     Claim::Start
 }
 
+/// The conflict scan sees the live set before this operation acquires its claim.
+pub(crate) fn claim_candidate<F>(
+    pending: &mut std::collections::BTreeSet<usize>,
+    running: &mut std::collections::BTreeSet<usize>,
+    index: usize, limit: usize, prerequisites: Prerequisites, scan: F,
+) -> (action: Claim)
+    where F: FnOnce(&std::collections::BTreeSet<usize>) -> Option<usize>,
+    requires btree_set_inv(old(pending)), btree_set_inv(old(running)),
+        scan.requires((old(running),)),
+    ensures btree_set_inv(final(pending)), btree_set_inv(final(running)),
+        (action == Claim::Block) == (old(pending)@.contains(index) && prerequisites == Prerequisites::Blocked),
+        final(pending)@ == if action == Claim::Wait { old(pending)@ } else { old(pending)@.remove(index) },
+        final(running)@ == if action == Claim::Start { old(running)@.insert(index) } else { old(running)@ },
+        if old(pending)@.contains(index) && !old(running)@.contains(index)
+            && prerequisites == Prerequisites::Passed && old(running)@.len() < limit {
+            if action == Claim::Start { scan.ensures((old(running),),None) }
+            else { exists|i:usize| #[trigger] scan.ensures((old(running),),Some(i)) }
+        } else { action != Claim::Start },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let active = &*running;
+    let conflict = resource_check(matches!(prerequisites, Prerequisites::Passed), active.len(), limit,
+        || -> (hit:bool)
+            ensures if hit { exists|i:usize| #[trigger] scan.ensures((active,),Some(i)) }
+                else { scan.ensures((active,),None) },
+        {
+            let index = scan(active);
+            assert(scan.ensures((active,),index));
+            match index {
+                Some(i) => {
+                    assert(scan.ensures((active,),Some(i)));
+                    true
+                },
+                None => false,
+            }
+        });
+    claim(pending,running,index,limit,matches!(prerequisites, Prerequisites::Blocked),
+        matches!(prerequisites, Prerequisites::Waiting),conflict)
+}
+
 pub(crate) fn scheduler_wait(running: usize, pending: usize, progressed: bool) -> (next: Option<bool>)
     ensures next == if running > 0 { Some(true) }
         else if pending > 0 && !progressed { None } else { Some(false) },
@@ -595,7 +639,7 @@ impl Results {
 }
 /// Execute a plan admitted by the installed routes judge.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 134d387cdf8553ecd233aeff5cc4e988b9f0d53f7ca3c7d6686c3dc64dca37e9 Supply thread, channel and Runner IO. Feed claim_effect into scheduler_wait, launch_result and accept_worker into record_operation, and operations_pass into compiler finalization before append_operation.
+// verus-boundary 3ccafa3d0f0950edbf822076dfba86b67bc65d0a5050ae1f24e89ed56d75060c Supply Routes claims and IO. Use active_conflict and claim_candidate before claim_effect, accept_worker and record_operation. Use operations_pass before compiler finalization and append_operation.
 fn execute(
     plan: &Execution,
     routes: &Routes,
@@ -647,29 +691,24 @@ fn execute(
                         let prerequisites =
                             verified_state::prerequisite_status(&op.predecessors, &statuses);
                         let limit = dispatch.max_running.get();
-                        let conflict = resource_check(
-                            prerequisites == verified_state::Prerequisites::Passed,
-                            running.len(),
-                            limit,
-                            || {
-                                plan.scheduling.as_ref().is_some_and(|policy| {
-                                    running.iter().any(|i: &usize| {
-                                        policy.claims[&op.method.operation].overlaps(
-                                            &policy.claims[&plan.operations[*i].method.operation],
-                                            &routes::OutputPaths,
-                                        )
-                                    })
-                                })
-                            },
-                        );
-                        let action = claim(
+                        let action = claim_candidate(
                             &mut pending,
                             &mut running,
                             index,
                             limit,
-                            prerequisites == verified_state::Prerequisites::Blocked,
-                            prerequisites == verified_state::Prerequisites::Waiting,
-                            conflict,
+                            prerequisites,
+                            |active| {
+                                verified_state::active_conflict(
+                                    active,
+                                    plan.scheduling.as_ref(),
+                                    |policy, i| {
+                                        policy.claims[&op.method.operation].overlaps(
+                                            &policy.claims[&plan.operations[i].method.operation],
+                                            &routes::OutputPaths,
+                                        )
+                                    },
+                                )
+                            },
                         );
                         let (result, progressed) = claim_effect(
                             action,
@@ -826,7 +865,7 @@ fn reported_coverage_cause(bytes: &[u8], complete: bool) -> Option<&str> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2d37fe6dd8f15c6cd1ba74943e9d3e905bb9d479fed22450d5ad4bad74ee82a4 Supply command, receipt and lease IO to operation_result, publish_operation, retain_for_consumer, finish_or_hold and published_operation.
+// verus-boundary c053a98a7f5e7e7f513f4999fcf944c1b33cf2960d55c4368bca0c0ce48d5a9d Supply process and receipt facts to operation_result and exit_diagnostic, then publish through finish_or_hold and published_operation with publication_diagnostic.
 fn execute_operation(
     plan: &Execution,
     index: usize,
@@ -869,10 +908,7 @@ fn execute_operation(
                 reported_coverage_cause(&process.stderr_bytes, process.stderr_complete),
                 || reported_coverage_cause(&process.stdout_bytes, process.stdout_complete),
             );
-            match cause {
-                Some(line) => format!("{line} ({exit})"),
-                None => exit,
-            }
+            verified_state::exit_diagnostic(cause, exit)
         },
     );
     publish_operation(state, row, |state, row| {
@@ -890,11 +926,11 @@ fn execute_operation(
             retained = finish_or_hold(state, keep, |state| state.finish(&row, true))?;
             Ok(reference)
         });
-        let row =
-            verified_state::published_operation(row, original, |previous, error| match previous {
-                Some(previous) => format!("{previous}; operation original publication: {error}"),
-                None => format!("operation original publication: {error}"),
-            });
+        let row = verified_state::published_operation(
+            row,
+            original,
+            verified_state::publication_diagnostic,
+        );
         (row, retained)
     })
 }

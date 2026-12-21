@@ -28,6 +28,30 @@ pub fn compiler_member(kind: &str, suffix: &str) -> (accepted: bool)
         || kind == "--crate-type=cdylib" && (suffix == "so" || suffix == "dylib")
 }
 
+/// The Runner's canonicalization error precedes local ownership rejection.
+pub(crate) fn acquire_output<C,A>(kind: &str, suffix: Option<&str>, flat: bool,
+    canonical: C, acquire: A) -> (out: Result<(),String>)
+    where C: FnOnce() -> Result<bool,String>, A: FnOnce() -> Result<(),String>,
+    requires canonical.requires(()), acquire.requires(()),
+    ensures (out matches Err(e) && canonical.ensures((),Err(e))) ||
+        (exists|ok:bool| #[trigger] canonical.ensures((),Ok(ok)) &&
+            if ok && flat && (suffix matches Some(s) &&
+                ((kind@ == "--crate-type=lib"@ && s@ == "rlib"@)
+                || (kind@ == "--crate-type=cdylib"@ && (s@ == "so"@ || s@ == "dylib"@)))) {
+                acquire.ensures((),out)
+            } else {
+                out matches Err(e) && e@ == "compiler output in the run directory must belong to this operation"@
+            }),
+{
+    let named = match suffix { Some(s) => compiler_member(kind,s), None => false };
+    let ok = canonical()?;
+    assert(canonical.ensures((),Ok(ok)));
+    if !owned_compiler_output(named,flat,ok) {
+        return Err("compiler output in the run directory must belong to this operation".to_string());
+    }
+    acquire()
+}
+
 /// A managed dynamic library with a subsequent consumer stays under the lease
 /// of the producing Runner session while the scheduler executes that consumer.
 pub fn retain_for_consumer(passed: bool, managed: bool, kind: &str, has_successor: bool) -> (held: bool)
@@ -190,7 +214,7 @@ impl Run {
         })
     }
 
-    // verus-boundary 6e13eab411374b1ed58aff2236601ed32c3db0fef0ed188e11835d9ae2a57ea4 Submit Runner originals in try_steps order, preserve retained paths with process_record, and emit the all_terminal result.
+    // verus-boundary a5715c0138dda2337477aa980484883d1b560c1a131133efae47efabae97f0b1 Materialize Runner references in try_steps order, then use ordered_observations and all_terminal for publication.
     pub(crate) fn finish(self, results: &mut Results) -> Result<(), String> {
         let rows: Vec<_> = results
             .executed
@@ -223,12 +247,11 @@ impl Run {
                 Ok((rows, originals, inputs))
             },
         )?;
-        let observations = results
-            .executed
-            .iter()
-            .chain(&results.blocked)
-            .map(|row| observation(&self.original, row))
-            .collect::<Result<Vec<_>, String>>()?;
+        let observations =
+            verified_state::ordered_observations(&results.executed, &results.blocked, |row| {
+                observation(&self.original, row)
+            })
+            .map_err(|(_, error)| error)?;
         let terminal = verified_state::all_terminal(&observations);
         let reference = self.original.write(
             "result.json",
@@ -257,7 +280,7 @@ pub(crate) struct Operation {
 
 #[cfg(not(verus_keep_ghost))]
 impl Operation {
-    // verus-boundary 1c917c398926b7537fa4848471a9f5750709260a2e71425a632d44d3e22b041a Feed compiler path observations to managed_output, compiler_member and owned_compiler_output before acquiring the Runner lease.
+    // verus-boundary 7a74d603fe412f12b0cf545d75f63291081639700e24b1b46f5c291aa358e6a3 Supply compiler destination path facts to managed_output and acquire_output before opening the retained operation.
     pub(crate) fn begin(
         plan: &Execution,
         index: usize,
@@ -278,25 +301,26 @@ impl Operation {
         let compiler_output =
             crate::pair_checks::process_observation(owned, |output| -> Result<_, String> {
                 let stem = format!("{run}/{}.", op.method.operation);
-                let owned_name = output
-                    .strip_prefix(&stem)
-                    .is_some_and(|suffix| compiler_member(&op.method.argv[0], suffix));
-                crate::pair_checks::require_all(
-                    &[owned_compiler_output(
-                        owned_name,
-                        !op.method.operation.contains('/'),
+                acquire_output(
+                    &op.method.argv[0],
+                    output.strip_prefix(&stem),
+                    !op.method.operation.contains('/'),
+                    || {
                         crate::commands::query(
                             &plan.root,
                             runner,
                             "compiler-output-v1",
                             &json!({"operation":"canonical","argv":op.method.argv}),
-                        )?,
-                    )],
-                    "compiler output in the run directory must belong to this operation",
+                        )
+                    },
+                    || {
+                        let mut originals =
+                            Session::open(&plan.root, runner, "retained-artifacts-v1")?;
+                        originals
+                            .call::<()>(json!({"operation":"check-artifact-path","path":output}))?;
+                        originals.close()
+                    },
                 )?;
-                let mut originals = Session::open(&plan.root, runner, "retained-artifacts-v1")?;
-                originals.call::<()>(json!({"operation":"check-artifact-path","path":output}))?;
-                originals.close()?;
                 Ok(output.clone())
             })?;
         let original = Original::begin(
@@ -328,7 +352,7 @@ impl Operation {
 
     /// The run owns this directory until all its operations have joined. Its durable receipt contains
     /// everything later consumers read. Failed or interrupted runs keep their evidence.
-    // verus-boundary c778c3551b28fe4d42c62aad807d38ec49bb8cff0323a106370963790c5f840f Project original library and dependency receipts into release_originals and send precisely its returned pair to Runner.
+    // verus-boundary 2468c4c50d5f4859da98eefe00a867d6e33713a054aab0871209e859341dea2a Use compiler_owned, release_originals and dispose_pair to send the observed artifact pair to Runner.
     fn retire_compiler_files(&self, row: &OperationResult, release: bool) -> Result<(), String> {
         let receipt = row.receipt.as_ref();
         let library = receipt
@@ -337,9 +361,10 @@ impl Operation {
         let dependency = receipt
             .and_then(|r| r.compiler_dependency.as_ref())
             .and_then(|r| r.as_ref().ok());
-        let owned = library
-            .zip(self.compiler_output.as_deref())
-            .is_some_and(|(artifact, output)| artifact.path == output.as_bytes());
+        let owned = crate::wire::compiler_owned(
+            library.map(|artifact| artifact.path.as_slice()),
+            self.compiler_output.as_deref(),
+        );
         let originals = verified_state::release_originals(
             release,
             &row.status,
@@ -348,7 +373,7 @@ impl Operation {
             library,
             dependency,
         );
-        originals.map_or(Ok(()), |(library, dependency)| {
+        verified_state::dispose_pair(originals, |library, dependency| {
             let library_digest = std::str::from_utf8(&library.sha256).map_err(|e| e.to_string())?;
             self.original.session.borrow_mut().call(json!({
                 "operation":"dispose-compiler-originals","path":self.original.path,

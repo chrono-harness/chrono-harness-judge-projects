@@ -204,6 +204,16 @@ fn same_component(a: &[u8], b: &[u8]) -> (same: bool)
     true
 }
 
+pub(crate) fn compiler_owned(artifact: Option<&[u8]>, output: Option<&str>) -> (same:bool)
+    ensures same == (artifact matches Some(a) && (output matches Some(p) &&
+        a@ == vstd::utf8::encode_utf8(p@))),
+{
+    match (artifact,output) {
+        (Some(bytes),Some(path)) => same_component(bytes,path.as_bytes()),
+        _ => false,
+    }
+}
+
 /// Equal paths and either direction of ancestry share their entire shorter prefix.
 pub fn component_overlap<'a, 'b, A: Components<'a>, B: Components<'b>>(first: A, second: B) -> (overlaps: bool)
     ensures overlaps == nested(first.rest(), second.rest()),
