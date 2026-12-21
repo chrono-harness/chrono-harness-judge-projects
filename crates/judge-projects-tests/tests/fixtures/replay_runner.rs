@@ -26,13 +26,28 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
     let body: Value = serde_json::from_reader(input).unwrap();
     let plan = &fixture["plan"];
     let tool = &plan["tools"]["builder"];
-    assert_eq!(
-        header,
-        json!({"program":tool["path"],"args":[command],"env":plan["environment"],
+    if command == "impact-summary" {
+        assert_eq!(
+            header,
+            json!({"program":"chrono-judge-filemap","args":[command],
+            "env":plan["environment"],"timeout_seconds":30,"output_limit_bytes":65536})
+        );
+        assert_eq!(body, json!({"retired_tests":[]}));
+    } else {
+        assert_eq!(
+            header,
+            json!({"program":tool["path"],"args":[command],"env":plan["environment"],
         "timeout_seconds":30,"output_limit_bytes":65536,"expected_sha256":tool["sha256"]})
-    );
+        );
+    }
     let fault = &fixture["fault"];
     let reply = match command {
+        "impact-summary" => json!({"reached":["test:a"],"retired_tests":[]}),
+        "plan-context-v1" => {
+            assert_eq!(body["effective_inputs"],json!({"fixed":1}));
+            assert_eq!(body["request"]["request_id"],"request");
+            json!({"request_id":"request","binding":plan["binding"]})
+        }
         "dispatch-plan-v1" => {
             assert_eq!(&body, plan);
             let order = if fault == "duplicate" {
@@ -40,7 +55,7 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
             } else {
                 json!([0, 1])
             };
-            json!({"plan":"p","dispatch":{"max_running":1,"order":order}})
+            json!({"plan":"p","dispatch":{"max_running":plan["scheduling"]["max_running"].as_u64().unwrap_or(1),"order":order}})
         }
         "check-operation-receipt-v1" => {
             let name = &body["operation"]["method"]["operation"];
@@ -271,10 +286,15 @@ fn main() {
             assert_eq!(q["program"], *program);
             let op = q["operation"].as_str().unwrap();
             record(op);
+            if op == "check-project-registry-v1" {
+                assert_eq!(q["input"], f["registry"]);
+                println!("{}", f["ack"]);
+                return;
+            }
             assert_eq!(q["input"]["request"]["request_id"], "request");
             let response = match op {
                 "project-views-v1" => {
-                    assert_eq!(q["input"]["validate_inputs"], false);
+                    assert_eq!(q["input"]["validate_inputs"], f["live"] == true);
                     assert_eq!(
                         q["input"]["originals"],
                         json!([{"config":"base"},{"config":"candidate"}])
@@ -294,6 +314,7 @@ fn main() {
         _ => {}
     }
     let mut expanded = false;
+    let mut snapshots = 0;
     for line in input.lines() {
         let q: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let op = ["operation", "mode", "op"]
@@ -309,6 +330,23 @@ fn main() {
                 "request" => {
                     assert_eq!(q["request"]["candidate"]["root"], f["plan"]["root"]);
                     json!({"bound":true})
+                }
+                "observation" => {
+                    let mut processes = vec!["opened"];
+                    if snapshots > 0 {
+                        processes.push("snapshot");
+                    }
+                    json!({"processes":processes,"head":"c"})
+                }
+                "checkout-excluding" => {
+                    snapshots += 1;
+                    assert_eq!(q["artifacts"], json!(["run"]));
+                    let dirty = if f["fault"] == snapshots {
+                        json!(["changed"])
+                    } else {
+                        json!([])
+                    };
+                    json!({"head":"c","tracked":dirty,"untracked":[],"index_flags":[]})
                 }
                 "registry-snapshot" => json!({"values":{"config":f["config"]},
                     "originals":{"config":q["endpoint"]},"effective_path":"config"}),

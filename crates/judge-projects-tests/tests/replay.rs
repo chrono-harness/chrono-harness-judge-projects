@@ -44,7 +44,7 @@ impl Host {
             {"id":"chrono-judge-routes","program":runner},
             {"id":"builder","program":runner,"version_argv":["--version"]}],
             "registries":{"projects":"projects","judges":"judges"},
-            "protocol":{"timeout_seconds":30,"stdout_limit_bytes":65536},
+            "artifacts":[{"path":"run"}],"protocol":{"timeout_seconds":30,"stdout_limit_bytes":65536},
             "execution_units":{"units":{"alpha":{"tests":["test:a"],"report_path":"unit.json"}},
                 "collection_limits":{"manifest_bytes":4096,"report_bytes":65536}}});
         fs::write(root.join("platform.json"), config.to_string()).unwrap();
@@ -111,7 +111,7 @@ impl Host {
             self.calls()
         );
         assert_eq!(out.status.code(), Some(exit));
-        if exit != 0 || args == ["check-collection-v1"] {
+        if exit != 0 || args == ["check-collection-v1"] || args == ["check-pairs-v1"] {
             assert!(out.stdout.is_empty());
             Value::Null
         } else {
@@ -289,22 +289,17 @@ fn nonempty_execution_replays_original_receipts_and_requires_successful_close() 
 }
 
 impl Host {
-    // Only the services the judge delegates to are simulated. The operation rows
-    // and both receipt identities below come from execute-plan-v1.
-    fn collection(&mut self) -> Value {
-        let mut tests = compact(self.execute());
-        tests["scope"] = json!("unit:alpha");
-        let f = &mut self.fixture;
+    fn request(&self) -> (Value, Value) {
+        let f = &self.fixture;
         let config = &f["config"];
         let plan = &f["plan"];
         let runner = json!({"path":config["runner"]["path"],"sha256":f["process"]["sha256"],"version":"fixture"});
-        let effective = json!({"fixed":1});
         let context = json!({"base":"b","candidate":"c","retained_inputs":"snapshot"});
         let run = json!("run-1");
         let report_path = format!(".chrono-harness/state/run-{}.json", digest(&run).unwrap());
         let env = json!({"effective":plan["environment"]});
         let registry = self.root.join(".chrono-harness");
-        let mut request = json!({
+        let request = json!({
             "protocol":"chrono-judge/v1","request_id":"request","judge_id":"projects","mode":"delivery",
             "base":{"commit":"b","tree":"bt","root":self.root},"candidate":{"commit":"c","tree":"ct","root":self.root},
             "registries":{"base":registry,"candidate":registry,"digest":"r"},
@@ -317,6 +312,22 @@ impl Host {
                 "entry":{"cwd":self.root,"argv":[runner["path"]],
                     "resolved_paths":{"paths":[{"actual":runner["path"]}]}}}
         });
+        (request, context)
+    }
+
+    // Only the services the judge delegates to are simulated. The operation rows
+    // and both receipt identities below come from execute-plan-v1.
+    fn collection(&mut self) -> Value {
+        let mut tests = compact(self.execute());
+        tests["scope"] = json!("unit:alpha");
+        let (mut request, context) = self.request();
+        let f = &mut self.fixture;
+        let config = &f["config"];
+        let plan = &f["plan"];
+        let runner = &request["runner"];
+        let effective = json!({"fixed":1});
+        let report_path = &request["observations"]["report_path"];
+        let env = &request["observations"]["environment"];
         let request_digest =
             digest(&serde_json::from_value::<Request>(request.clone()).unwrap()).unwrap();
         let warning = json!({"level":"warning","code":"W_TEST","message":"retained warning",
@@ -406,10 +417,9 @@ fn collection_rechecks_originals_and_nonempty_obligations_before_accepting_summa
     );
     query["retained"] = json!({"request":query["request"],"artifacts":{}});
     host.run(&check, &query, 0, "");
-    assert!(
-        host.calls()
-            .contains("transport-map\nread-artifact-text\nmanifest\n")
-    );
+    assert!(host.calls().contains(
+        "transport-map\njudge-evidence-v1\nrequired-units\nread-artifact-text\nmanifest\n"
+    ));
     assert!(!host.calls().contains("read-bounded-text"));
     query["results"]["completion"]["warnings"] = json!([]);
     host.run(
@@ -476,4 +486,79 @@ fn collection_rejects_manifest_report_and_context_tampering_in_read_order() {
         "E_COLLECTION_INPUT: completed manifest bytes/bound differ\n",
     );
     assert!(host.calls().ends_with("read-bounded-text\nmanifest\n"));
+}
+
+#[test]
+fn registry_ack_precedes_selected_pair_validation() {
+    let mut host = Host::new();
+    host.fixture["registry"] =
+        json!({"projects":[{"id":"a","test_project":"missing"}],"scripts":[]});
+    let input = json!({"registry":host.fixture["registry"],"owners":["project:a"]});
+    host.fixture["ack"] = json!({});
+    host.run(
+        &["check-pairs-v1"],
+        &input,
+        2,
+        "E_PROTOCOL: invalid project registry response\n",
+    );
+    host.fixture["ack"] = Value::Null;
+    host.run(
+        &["check-pairs-v1"],
+        &input,
+        2,
+        "E_TEST_PAIR: project:a names missing dedicated test project:missing\n",
+    );
+}
+
+#[test]
+fn live_judge_orders_git_facts_and_checks_both_snapshots_around_conflicting_workers() {
+    for dirty_at in [0, 1, 2] {
+        let mut host = Host::new();
+        let (mut request, _) = host.request();
+        let f = &mut host.fixture;
+        f["live"] = json!(true);
+        f["fault"] = json!(dirty_at);
+        let projects = json!({"projects":[],"scripts":[]});
+        f["view"] = json!({"request_id":"request","commits":["b","c"],"config_path":"config",
+            "projects":projects,"filemap":{"files":[]},"definitions":{},"bindings":{},
+            "retirements":{"Ok":{}},"downstream":false,"scheduling":{"Ok":null},
+            "effective_inputs":{"Ok":{"fixed":1}},"git_facts":{"head":"c","processes":["registration"]},
+            "view":{"candidate":{"config":f["config"],"judges":{"judges":[]},"projects":projects}}});
+        let plan = &mut f["plan"];
+        plan["operations"][1]["predecessors"] = json!([]);
+        plan["scheduling"] = json!({"max_running":2,"resources":[],"claims":{
+            "build":{"resources":[],"outputs":["out/obj"]},
+            "check":{"resources":[],"outputs":["out/obj/input"]}}});
+        request["prior_results"] = json!([{"protocol":"chrono-judge/v1","request_id":"request",
+            "judge_id":"routes","status":"pass","findings":[],"evidence":[],"outputs":{"execution_plan":plan}}]);
+        let reply = host.run(
+            &["evaluate-projects-v1"],
+            &json!({"request":request}),
+            0,
+            "",
+        );
+        let calls = host.calls();
+        assert_eq!(
+            reply["outputs"]["git_facts"]["processes"],
+            json!(["opened", "registration", "snapshot"]),
+            "{reply}\n{calls}"
+        );
+        if dirty_at == 0 {
+            assert_eq!(reply["status"], "pass", "{reply}");
+            assert!(calls.contains("live\n"));
+        } else {
+            assert_eq!(reply["findings"][0]["code"], "E_SNAPSHOT_DIRTY", "{reply}");
+            assert!(!calls.contains("live\n"));
+        }
+        if dirty_at == 1 {
+            assert!(!calls.contains("begin-directory"));
+            assert!(reply["outputs"].get("tests").is_none());
+        } else {
+            assert_eq!(reply["outputs"]["tests"]["tests"]["test:a"], "passed");
+            assert_eq!(calls.matches("checkout-excluding\n").count(), 2);
+            let first_finish = calls.find("finish-directory\n").unwrap();
+            let second_begin = calls.match_indices("begin-directory\n").nth(2).unwrap().0;
+            assert!(first_finish < second_begin, "{calls}");
+        }
+    }
 }
