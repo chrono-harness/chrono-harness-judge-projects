@@ -595,7 +595,7 @@ impl Results {
 }
 /// Execute a plan admitted by the installed routes judge.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b9d5fa5633b7e4381a348f8579445e8e5d00a3703cd3b565435fab4957be0fb2 Supply worker launch, channel IO, tracing and Runner finalization. Pass the accumulated progress from claim_effect directly to scheduler_wait.
+// verus-boundary 134d387cdf8553ecd233aeff5cc4e988b9f0d53f7ca3c7d6686c3dc64dca37e9 Supply thread, channel and Runner IO. Feed claim_effect into scheduler_wait, launch_result and accept_worker into record_operation, and operations_pass into compiler finalization before append_operation.
 fn execute(
     plan: &Execution,
     routes: &Routes,
@@ -680,14 +680,10 @@ fn execute(
                                     operation = op.method.operation,
                                     "failed prerequisite"
                                 );
-                                let row = OperationResult {
-                                    operation: op.method.operation.clone(),
-                                    status: "blocked".into(),
-                                    receipt: None,
-                                    error: Some("failed prerequisite".into()),
-                                    original: None,
-                                };
-                                Some(row)
+                                Some(verified_state::worker_failure(
+                                    op.method.operation.clone(),
+                                    verified_state::WorkerFailure::Blocked,
+                                ))
                             },
                             || {
                                 let tx = tx.clone();
@@ -716,13 +712,10 @@ fn execute(
                             }))
                             .unwrap_or_else(|_| {
                                 (
-                                    OperationResult {
-                                        operation: op.method.operation.clone(),
-                                        status: "error".into(),
-                                        receipt: None,
-                                        error: Some("operation worker panicked".into()),
-                                        original: None,
-                                    },
+                                    verified_state::worker_failure(
+                                        op.method.operation.clone(),
+                                        verified_state::WorkerFailure::Panic,
+                                    ),
                                     None,
                                 )
                             });
@@ -736,21 +729,18 @@ fn execute(
                         let _ = tx.send((index, row, retained));
                     });
                 });
-                                launch.err().map(|error| {
-                                    running.remove(&index);
-                                    OperationResult {
-                                        operation: op.method.operation.clone(),
-                                        status: "error".into(),
-                                        receipt: None,
-                                        error: Some(format!("operation worker launch: {error}")),
-                                        original: None,
-                                    }
-                                })
+                                verified_state::launch_result(
+                                    &mut running,
+                                    index,
+                                    &op.method.operation,
+                                    launch
+                                        .err()
+                                        .map(|error| format!("operation worker launch: {error}")),
+                                )
                             },
                         );
                         process_observation(result, |row| {
-                            statuses.insert(row.operation.clone(), row.status.clone());
-                            rows.insert(index, row);
+                            verified_state::record_operation(statuses, &mut rows, index, row);
                             Ok::<_, String>(())
                         })?;
                         Ok((pending, running, statuses, rows, progressed))
@@ -768,13 +758,14 @@ fn execute(
                             .collect();
                         tracing::info!(event_id = "projects.scheduler_wait", running_operations = %serde_json::to_string(&operations).expect("operation identities serialize"), "waiting for an owned worker result");
                         let (index, row, retained) = rx.recv().map_err(|e| e.to_string())?;
-                        require_all(
-                            &[running.remove(&index)],
-                            "worker result not owned by scheduler",
+                        let row = verified_state::accept_worker(
+                            &mut running,
+                            &mut deferred,
+                            index,
+                            row,
+                            retained,
                         )?;
-                        deferred.extend(retained.map(|compiler| (index, compiler)));
-                        statuses.insert(row.operation.clone(), row.status.clone());
-                        rows.insert(index, row);
+                        verified_state::record_operation(statuses, &mut rows, index, row);
                         Ok::<_, String>(())
                     },
                     || Ok(()),
@@ -794,9 +785,7 @@ fn execute(
     );
     // Each producer session still owns the exact files and its durable result.
     // A failed or unknown consumer leaves the originals available to diagnose it.
-    let all_passed = rows
-        .values()
-        .all(|row| has_text(Some(&row.status), "passed"));
+    let all_passed = verified_state::operations_pass(&rows);
     let mut retained = deferred.into_iter();
     let count = retained.len();
     try_steps(&mut retained, count, |retained, _| {
@@ -806,9 +795,9 @@ fn execute(
         compiler.finish(&rows[&index], all_passed)?;
         Ok::<_, String>(retained)
     })?;
-    (results.blocked, results.executed) = rows
-        .into_values()
-        .partition(|row| has_text(Some(&row.status), "blocked"));
+    for row in rows.into_values() {
+        verified_state::append_operation(&mut results.blocked, &mut results.executed, row);
+    }
     let selected: Vec<_> = plan.selected.iter().collect();
     try_steps(&mut results.tests, selected.len(), |tests, i| {
         let (test, p) = selected[i];
