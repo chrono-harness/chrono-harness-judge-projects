@@ -256,7 +256,7 @@ fn evidence(op: &str, q: &Value, f: &Value) -> Result<Value, String> {
         "collection-paths" => {
             assert_eq!(
                 q,
-                json!({"operation":"collection-paths","manifest":"manifest","report":"full.json",
+                &json!({"operation":"collection-paths","manifest":"manifest","report":"full.json",
                 "units":["unit.json","beta.json"]})
             );
             Value::Null
