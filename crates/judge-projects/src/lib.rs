@@ -2087,7 +2087,7 @@ fn validate_original_entry(
     .map_err(String::from)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d128d66d6df5c8c206de3a6953184544b385208e22b25f0384f4fd169b82d0b7 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
+// verus-boundary cca56773db176db7946f0f419ff278d15a4d27125a67edb3057c558b2f8c2200 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
 fn validate_declared_tools(
     originals: &mut runtime_session::Session,
     plan: &Execution,
@@ -2162,7 +2162,7 @@ fn validate_declared_tools(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Supply the registered program, original path and candidate JSON to first_match, launcher_input and tool_input.
+// verus-boundary dda6748bec62fd62c8624ca89a300d165016953990fdfc7eb08562b333ecf7ca Supply the registered program, original path and candidate JSON to first_match, launcher_input and tool_input.
 pub fn retained_tool_input(
     root: &Path,
     id: &str,
