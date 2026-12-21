@@ -71,14 +71,14 @@ impl Host {
         Self {
             _temp: temp,
             root,
-            fixture: json!({"entry":entry,"config":config,"process":process,"plan":plan}),
+            fixture: json!({"image":image,"entry":entry,"config":config,"process":process,"plan":plan}),
         }
     }
 
     fn query(&self) -> Value {
         let process = &self.fixture["process"];
         json!({"plan":self.fixture["plan"],"routes":{"executable":process["executable"],
-            "sha256":process["sha256"],"timeout_seconds":30,"output_limit_bytes":65536}})
+            "sha256":self.fixture["image"],"timeout_seconds":30,"output_limit_bytes":65536}})
     }
 
     fn invoke(&self, args: &[&str], input: &Value, stderr: Stdio) -> std::process::Output {
@@ -737,10 +737,249 @@ fn cli_diagnostics_bind_frames_to_workers_and_report_failed_writes_separately() 
     let other = Host::new();
     let mut query = other.query();
     query["diagnostics"] = json!("info");
-    let readonly = fs::File::open(other.root.join("platform.json")).unwrap();
-    let out = other.invoke(&command, &query, Stdio::from(readonly));
+    // An invalid stderr descriptor may silently discard output. A closed pipe
+    // gives the writer a real transport failure.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = other.invoke(&command, &query, Stdio::from(writer));
     assert!(out.status.success());
     let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(reply["results"]["tests"]["test:a"], "passed");
     assert!(!reply["diagnostic_error"].as_str().unwrap().is_empty());
+}
+
+// Feed two independently executed operation sets through the real collector.
+// Platform, job and installed-judge observations remain command fixtures.
+impl Host {
+    fn native_collection(&mut self) -> Value {
+        let query = self.collection();
+        let retained = query["results"]["completion"]["reports"][0]["retained_path"]
+            .as_str()
+            .unwrap();
+        let template: Value =
+            serde_json::from_str(self.fixture["files"][retained].as_str().unwrap()).unwrap();
+        let mut beta = self.fixture.clone();
+        beta["plan"]["identity"] = json!("p-beta");
+        let selection = beta["plan"]["selected"]["test:a"].take();
+        beta["plan"]["selected"] = json!({"test:b":selection});
+        let image = sha256(b"linux builder");
+        beta["plan"]["tools"]["builder"]["sha256"] = json!(image);
+        beta["plan"]["tools"]["builder"]["version"]["sha256"] = json!(image);
+        beta["process"]["sha256"] = json!(image);
+        std::mem::swap(&mut beta, &mut self.fixture);
+        let mut second = compact(self.execute());
+        second["scope"] = json!("unit:beta");
+        assert_eq!(second["tests"]["test:b"], "passed");
+        std::mem::swap(&mut beta, &mut self.fixture);
+
+        let f = &mut self.fixture;
+        f["beta"] = beta["plan"].take();
+        f["beta_process"] = beta["process"].take();
+        f["global"] = f["plan"].clone();
+        f["global"]["identity"] = json!("global");
+        f["global"]["selected"]["test:b"] = f["beta"]["selected"]["test:b"].clone();
+        f["platforms"] = json!({"alpha":"macos-aarch64","beta":"linux-x86_64"});
+        f["config"]["schema_version"] = json!(5);
+        f["config"]["execution_units"]["report_path"] = json!("full.json");
+        f["config"]["execution_units"]["units"]["beta"] =
+            json!({"tests":["test:b"],"report_path":"beta.json"});
+        f["view"]["view"]["candidate"]["config"] = f["config"].clone();
+        f["view"]["view"]["candidate"]["judges"]["judges"][2]["executable"] = f["entry"].clone();
+        f["view"]["effective_inputs"] = json!({"Ok":{"fixed":1}});
+        fs::create_dir(self.root.join(".chrono-harness/state")).unwrap();
+        let mut request = query["request"].clone();
+        request["observations"]["execution_units"] = f["config"]["execution_units"].clone();
+        request["prior_results"] = json!([{"protocol":"chrono-judge/v1","request_id":"request",
+            "judge_id":"routes","status":"pass","findings":[],"evidence":[],"outputs":{"execution_plan":f["global"]}}]);
+        let mut reports = Vec::new();
+        let mut sources = Vec::new();
+        for (unit, path, own, peer) in [
+            ("alpha", "unit.json", "test:a", "test:b"),
+            ("beta", "beta.json", "test:b", "test:a"),
+        ] {
+            let mut report = template.clone();
+            let platform = &f["platforms"][unit];
+            let selection = json!({"platform":platform});
+            let transport = json!({"source_directory":"source","directory":unit});
+            let scope = json!({"kind":"unit","unit":unit});
+            let effective = json!({"platform":platform});
+            let impact = json!({"retired_tests":[],"unit":unit});
+            let snapshot = sha256(f["files"]["snapshot"].as_str().unwrap().as_bytes());
+            let context = f["files"]["context"].as_str().unwrap().as_bytes();
+            let prep = json!({"selection":selection,"environment":{"effective":{"GITHUB_JOB":sha256(unit.as_bytes())}},
+                "result":{"context":{"raw":context,"semantic_digest":request["context"]["sha256"]},
+                    "source":"ci","base":"b","candidate":"c","scope":scope}});
+            let top = &mut report["request"];
+            top["scope"] = scope.clone();
+            top["impact"] = impact.clone();
+            top["observations"]["execution_units"] =
+                request["observations"]["execution_units"].clone();
+            top["observations"]["git_facts"] =
+                json!({"selection":selection,"binding":{"job":unit}});
+            top["observations"]["preparation"] = prep;
+            let id = digest(&serde_json::from_value::<Request>(top.clone()).unwrap()).unwrap();
+            report["request_digest"] = json!(id);
+            report["execution_scope"] = scope;
+            report["artifacts"] = json!({"snapshot":{"sha256":snapshot}});
+            report["effective_inputs"] = effective.clone();
+            let records = &mut report["judges"];
+            let route = &mut records[1]["response"]["outputs"];
+            route["global_selected"] = json!(["test:a", "test:b"]);
+            route["effective_inputs"] = effective;
+            if unit == "beta" {
+                route["execution_plan"] = f["beta"].clone();
+            }
+            records[2]["response"]["outputs"]["impact"] = impact;
+            records[3]["response"]["outputs"]["workflow"]["unit"] = json!(unit);
+            if unit == "beta" {
+                records[4]["response"]["outputs"]["tests"] = second.clone();
+                report["tests"] = second.clone();
+            }
+            report["unit_evidence"] = json!({"global_selected":["test:a","test:b"],"own":[own],
+                "assigned_elsewhere":[peer],"required_units":["alpha","beta"],"not_required":[],"acceptance":"contribution-only"});
+            let bytes = report.to_string();
+            let hash = sha256(bytes.as_bytes());
+            f["files"][path] = json!(bytes);
+            reports.push(
+                json!({"unit":unit,"path":path,"sha256":hash,"artifacts":transport,
+                "runner_sha256":report["runner"]["sha256"],"judge_sha256":report["judge_sha256"]}),
+            );
+            sources.push(
+                json!({"unit":unit,"job":unit,"selection":selection,"transport":transport,
+                "pair":{"path":"snapshot","sha256":snapshot},"report":{"path":path,"sha256":hash}}),
+            );
+        }
+        let files = &mut f["files"];
+        let store = |files: &mut Value, path: &str, object: Value| {
+            let bytes = object.to_string();
+            files[path] = json!(bytes);
+            json!({"path":path,"sha256":sha256(bytes.as_bytes())})
+        };
+        let manifest = store(
+            files,
+            "manifest",
+            json!({"schema":"chrono-ci-collection/v1","reports":reports}),
+        );
+        let gather = store(
+            files,
+            "gather",
+            json!({"schema":"chrono-ci-gather/v1",
+            "result":{"status":"gathered-unjudged","base":"b","candidate":"c",
+                "manifest_path":"manifest","manifest_sha256":manifest["sha256"],
+                "manifest_original":manifest,"native_input_sources":sources}}),
+        );
+        let ci = store(
+            files,
+            "ci",
+            json!({"schema":"chrono-ci-inputs/v1","scope":request["scope"],
+            "base":"b","candidate":"c","gather":gather,"manifest":manifest}),
+        );
+        request["observations"]["preparation"] = json!({"result":{"source":"ci","base":"b","candidate":"c",
+            "scope":request["scope"],"originals":[ci,gather,manifest],
+            "evidence":{"report_path":"ci","report_sha256":ci["sha256"]}}});
+        json!({"request":request})
+    }
+
+    fn collect(&mut self, input: &Value) -> Value {
+        self.fixture["live"] = json!(true);
+        let result = self.run(&["evaluate-projects-v1"], input, 0, "");
+        assert!(!self.calls().contains("execute-retained"));
+        assert!(!self.calls().contains("dispatch-plan-v1"));
+        result
+    }
+}
+
+#[test]
+fn native_collection_retains_both_platforms_and_rechecks_the_exact_originals() {
+    let mut host = Host::new();
+    let input = host.native_collection();
+    let first = host.collect(&input);
+    assert_eq!(
+        first["status"],
+        "warn",
+        "{}\n{}",
+        first["findings"],
+        host.calls()
+    );
+    let results = &first["outputs"]["tests"];
+    let completion = &results["completion"];
+    assert_eq!(completion["status"], "passed");
+    assert_eq!(
+        completion["test_sources"],
+        json!({"test:a":["alpha"],"test:b":["beta"]})
+    );
+    assert_eq!(
+        completion["tools"]["macos-aarch64"]["builder"]["sha256"],
+        host.fixture["image"]
+    );
+    assert_eq!(
+        completion["tools"]["linux-x86_64"]["builder"]["sha256"],
+        sha256(b"linux builder")
+    );
+    assert_eq!(first["findings"].as_array().unwrap().len(), 2);
+    assert_eq!(completion["warnings"][0]["unit"], "alpha");
+    assert_eq!(completion["warnings"][1]["unit"], "beta");
+    assert_eq!(first["evidence"][0]["sha256"], completion["source_sha256"]);
+    assert!(results["executed"].as_array().unwrap().is_empty());
+    for row in completion["reports"].as_array().unwrap() {
+        let file = host.root.join(row["retained_path"].as_str().unwrap());
+        let bytes = fs::read(file).unwrap();
+        assert_eq!(sha256(&bytes), row["sha256"]);
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            host.fixture["files"][row["path"].as_str().unwrap()]
+        );
+    }
+    let second = host.collect(&input);
+    assert_eq!(second["outputs"]["tests"], *results);
+    host.fixture["live"] = json!(false);
+    let query = json!({"request":input["request"],"effective_inputs":{"fixed":1},"plan":host.fixture["global"],"results":results});
+    host.run(&["check-collection-v1"], &query, 0, "");
+    assert_eq!(host.calls().matches("native-impact-v1\n").count(), 2);
+    let retained = host
+        .root
+        .join(completion["reports"][1]["retained_path"].as_str().unwrap());
+    fs::write(&retained, b"replaced").unwrap();
+    host.run(
+        &["check-collection-v1"],
+        &query,
+        2,
+        "E_COLLECTION_INPUT: original source bytes/address\n",
+    );
+    let rejected = host.collect(&input);
+    assert_eq!(
+        rejected["findings"][0]["message"],
+        "E_COLLECTION_INPUT: retained original replaced"
+    );
+    assert_eq!(fs::read(retained).unwrap(), b"replaced");
+}
+
+#[test]
+fn native_projection_rejects_stale_or_incomplete_observations_before_retention() {
+    let mut host = Host::new();
+    let input = host.native_collection();
+    for (fault, reason) in [
+        (
+            "range",
+            "native registration result has a different request or range",
+        ),
+        ("inputs", "original native effective inputs differ"),
+        ("views", "native Filemap view missing"),
+        ("impact", "native Filemap impact missing"),
+    ] {
+        host.fixture["fault"] = json!(fault);
+        let result = host.collect(&input);
+        assert_eq!(result["status"], "fail", "{result}");
+        assert_eq!(
+            result["findings"][0]["message"],
+            format!("E_COLLECTION_INPUT: {reason}"),
+            "{}",
+            host.calls()
+        );
+        let calls = host.calls();
+        assert_eq!(calls.matches("native-unit-view-v1\n").count(), 1);
+        assert_eq!(calls.contains("native-impact-v1\n"), fault == "impact");
+        assert!(!calls.contains("restage-map"));
+        assert!(result["outputs"].get("tests").is_none());
+    }
 }
