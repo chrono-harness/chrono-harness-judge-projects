@@ -76,6 +76,102 @@ fn judge_response_preserves_findings_and_execution_severity() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn worker_failures_retire_only_the_owned_claim() {
+    use state::{OperationRow, WorkerFailure, accept_worker, launch_result, worker_failure};
+    use std::collections::BTreeSet;
+    let mut running = BTreeSet::from([1, 4]);
+    let name = "compile".to_owned();
+    assert!(launch_result::<(), ()>(&mut running, 1, &name, None).is_none());
+    assert_eq!(running, BTreeSet::from([1, 4]));
+    let row = launch_result::<(), ()>(&mut running, 4, &name, Some("no worker".into())).unwrap();
+    assert_eq!(running, BTreeSet::from([1]));
+    assert_eq!(
+        (&row.operation, row.status.as_str(), row.error.as_deref()),
+        (&name, "error", Some("no worker"))
+    );
+    assert!(row.receipt.is_none() && row.original.is_none());
+    let mut retained = vec![(0, "prior")];
+    assert_eq!(
+        accept_worker(&mut running, &mut retained, 4, 90, Some("foreign")),
+        Err("worker result not owned by scheduler")
+    );
+    assert_eq!(running, BTreeSet::from([1]));
+    assert_eq!(
+        accept_worker(&mut running, &mut retained, 1, 80, Some("product")),
+        Ok(80)
+    );
+    assert!(running.is_empty());
+    assert!(accept_worker(&mut running, &mut retained, 1, 70, Some("duplicate")).is_err());
+    assert_eq!(retained, [(0, "prior"), (1, "product")]);
+    let panic: OperationRow<(), ()> = worker_failure(name, WorkerFailure::Panic);
+    assert_eq!(panic.status, "error");
+    assert_eq!(panic.error.as_deref(), Some("operation worker panicked"));
+    assert!(panic.receipt.is_none() && panic.original.is_none());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn compiler_release_and_result_partition_use_every_operation() {
+    use state::{
+        OperationRow, WorkerFailure, append_operation, operations_pass, record_operation,
+        worker_failure,
+    };
+    use std::collections::BTreeMap;
+    let mut statuses = BTreeMap::new();
+    let mut rows = BTreeMap::new();
+    let result = |name: &str, status: &str, id: u8| OperationRow {
+        operation: name.to_owned(),
+        status: status.to_owned(),
+        receipt: Some(id),
+        original: Some(id + 10),
+        error: None,
+    };
+    assert!(operations_pass(&rows));
+    record_operation(
+        &mut statuses,
+        &mut rows,
+        3,
+        result("independent", "passed", 3),
+    );
+    record_operation(&mut statuses, &mut rows, 0, result("producer", "passed", 0));
+    assert!(operations_pass(&rows));
+    for status in ["failed", "error", "blocked", "passed "] {
+        record_operation(&mut statuses, &mut rows, 1, result("consumer", status, 1));
+        assert!(!operations_pass(&rows));
+        assert_eq!(statuses["consumer"], status);
+    }
+    record_operation(&mut statuses, &mut rows, 1, result("consumer", "failed", 1));
+    record_operation(
+        &mut statuses,
+        &mut rows,
+        2,
+        worker_failure("next".into(), WorkerFailure::Blocked),
+    );
+    assert_eq!(statuses["next"], "blocked");
+    assert_eq!(statuses["independent"], "passed");
+    let (mut blocked, mut executed) = (vec![], vec![]);
+    for row in rows.into_values() {
+        append_operation(&mut blocked, &mut executed, row);
+    }
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].operation, "next");
+    assert_eq!(blocked[0].error.as_deref(), Some("failed prerequisite"));
+    assert!(blocked[0].receipt.is_none() && blocked[0].original.is_none());
+    assert_eq!(
+        executed
+            .iter()
+            .map(|r| (r.status.as_str(), r.receipt, r.original))
+            .collect::<Vec<_>>(),
+        [
+            ("passed", Some(0), Some(10)),
+            ("failed", Some(1), Some(11)),
+            ("passed", Some(3), Some(13))
+        ]
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn version_query_reports_stdout_failure() {
     use std::process::Command;
 

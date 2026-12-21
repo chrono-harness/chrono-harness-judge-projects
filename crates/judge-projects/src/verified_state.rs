@@ -591,6 +591,131 @@ pub struct OperationRow<R, O> {
     pub original: Option<O>,
 }
 
+/// No process receipt exists for these coordinator and worker failures.
+pub enum WorkerFailure { Blocked, Panic, Launch(String) }
+
+pub(crate) fn worker_failure<R,O>(operation: String, failure: WorkerFailure)
+    -> (row: OperationRow<R,O>)
+    ensures row.operation == operation, row.receipt.is_none(), row.original.is_none(),
+        row.status@ == if failure is Blocked { "blocked"@ } else { "error"@ },
+        row.error matches Some(e) && match failure {
+            WorkerFailure::Blocked => e@ == "failed prerequisite"@,
+            WorkerFailure::Panic => e@ == "operation worker panicked"@,
+            WorkerFailure::Launch(reason) => e == reason,
+        },
+{
+    let (status, reason) = match failure {
+        WorkerFailure::Blocked => ("blocked", "failed prerequisite".to_string()),
+        WorkerFailure::Panic => ("error", "operation worker panicked".to_string()),
+        WorkerFailure::Launch(reason) => ("error", reason),
+    };
+    OperationRow { operation, status: status.to_string(), receipt: None,
+        error: Some(reason), original: None }
+}
+
+pub(crate) fn launch_result<R,O>(running: &mut BTreeSet<usize>, index: usize,
+    operation: &String, failure: Option<String>) -> (out: Option<OperationRow<R,O>>)
+    requires btree_set_inv(old(running)),
+    ensures btree_set_inv(final(running)),
+        match failure {
+            None => final(running)@ == old(running)@ && out.is_none(),
+            Some(reason) => final(running)@ == old(running)@.remove(index)
+                && (out matches Some(row) && row.operation@ == operation@ && row.status@ == "error"@
+                && row.error == Some(reason) && row.receipt.is_none() && row.original.is_none()),
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let Some(reason) = failure else { return None; };
+    running.remove(&index);
+    Some(worker_failure(operation.clone(), WorkerFailure::Launch(reason)))
+}
+
+/// A duplicate or foreign result cannot contribute a row or a retained compiler.
+pub(crate) fn accept_worker<T,C>(running: &mut BTreeSet<usize>, deferred: &mut Vec<(usize,C)>,
+    index: usize, row: T, retained: Option<C>) -> (out: Result<T, &'static str>)
+    requires btree_set_inv(old(running)),
+    ensures btree_set_inv(final(running)),
+        final(running)@ == old(running)@.remove(index),
+        if old(running)@.contains(index) {
+            out == Ok::<T,&str>(row) && final(deferred)@ == match retained {
+                Some(c) => old(deferred)@.push((index,c)), None => old(deferred)@,
+            }
+        } else {
+            final(deferred)@ == old(deferred)@ &&
+                (out matches Err(e) && e@ == "worker result not owned by scheduler"@)
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    if !running.remove(&index) { return Err("worker result not owned by scheduler"); }
+    if let Some(compiler) = retained { deferred.push((index, compiler)); }
+    Ok(row)
+}
+
+pub(crate) fn record_operation<R,O>(statuses: &mut BTreeMap<String,String>,
+    rows: &mut BTreeMap<usize,OperationRow<R,O>>, index: usize, row: OperationRow<R,O>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+        btree_map_inv(old(statuses)), btree_map_inv(old(rows)),
+    ensures btree_map_inv(final(statuses)), btree_map_inv(final(rows)),
+        final(statuses).deep_view() == old(statuses).deep_view().insert(row.operation@, row.status@),
+        final(rows)@ == old(rows)@.insert(index,row),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    statuses.insert(row.operation.clone(), row.status.clone());
+    rows.insert(index, row);
+}
+
+pub(crate) fn append_operation<R,O>(blocked: &mut Vec<OperationRow<R,O>>,
+    executed: &mut Vec<OperationRow<R,O>>, row: OperationRow<R,O>)
+    ensures if row.status@ == "blocked"@ {
+        final(blocked)@ == old(blocked)@.push(row) && final(executed)@ == old(executed)@
+    } else {
+        final(blocked)@ == old(blocked)@ && final(executed)@ == old(executed)@.push(row)
+    },
+{
+    if row.status.as_str() == "blocked" { blocked.push(row); }
+    else { executed.push(row); }
+}
+
+/// Only release retained compiler products after every recorded operation passed.
+pub(crate) fn operations_pass<R,O>(rows: &BTreeMap<usize,OperationRow<R,O>>) -> (passed: bool)
+    requires btree_map_inv(rows),
+    ensures passed == forall|row:OperationRow<R,O>| #[trigger] rows@.values().contains(row)
+        ==> row.status@ == "passed"@,
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut iter = rows.values();
+    let ghost original = iter.remaining();
+    let ghost all = original.unref();
+    let ghost mut i: int = 0;
+    loop
+        invariant iter.remaining() == original.skip(i), 0 <= i <= all.len(),
+            all == original.unref(), all.len() == original.len(),
+            all.to_set() == rows@.values(), original.len() == rows@.dom().len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] all[j].status@ == "passed"@,
+        decreases rows@.dom().len() - i,
+    {
+        let Some(row) = iter.next() else {
+            assert forall|r:OperationRow<R,O>| #[trigger] rows@.values().contains(r)
+                implies r.status@ == "passed"@ by {
+                assert(all.contains(r));
+                let j = choose|j:int| 0 <= j < all.len() && all[j] == r;
+                assert(all[j].status@ == "passed"@);
+            }
+            return true;
+        };
+        proof {
+            assert(*row == all[i]);
+            i = i + 1;
+            assert(iter.remaining() =~= original.skip(i));
+        }
+        if row.status.as_str() != "passed" {
+            assert(rows@.values().contains(*row));
+            return false;
+        }
+    }
+}
+
 /// Routes decodes the JSON field as null, a string, or another value. Identity
 /// takes precedence over the contents of a reply for another operation.
 pub fn receipt_reply(plan: &str, wanted_plan: &str, op: &str, wanted_op: &str,
