@@ -313,6 +313,56 @@ pub fn uncovered_test<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Prerequisites { Passed, Waiting, Blocked }
 
+/// Claims come from the admitted plan. Without a policy no claim is read.
+pub(crate) fn active_conflict<'a,P,F>(running: &BTreeSet<usize>, policy: Option<&'a P>, overlaps: F)
+    -> (conflict: Option<usize>)
+    where F: Fn(&'a P, usize) -> bool,
+    requires btree_set_inv(running),
+        forall|p:&'a P,i:usize| policy == Some(p) && running@.contains(i)
+            ==> #[trigger] overlaps.requires((p,i)),
+    ensures match policy {
+        None => conflict.is_none(),
+        Some(p) => match conflict {
+            Some(i) => running@.contains(i) && overlaps.ensures((p,i),true),
+            None => forall|i:usize| running@.contains(i) ==> #[trigger] overlaps.ensures((p,i),false),
+        },
+    },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let Some(p) = policy else { return None; };
+    let mut iter = running.iter();
+    let ghost original = iter.remaining();
+    let ghost ids = original.unref();
+    let ghost mut n: int = 0;
+    loop
+        invariant
+            policy == Some(p), iter.remaining() == original.skip(n), ids == original.unref(),
+            ids.len() == original.len(), ids.to_set() == running@, 0 <= n <= ids.len(),
+            original.len() == running@.len(),
+            forall|i:usize| running@.contains(i) ==> #[trigger] overlaps.requires((p,i)),
+            forall|j:int| 0 <= j < n ==> #[trigger] overlaps.ensures((p,ids[j]),false),
+        decreases running@.len() - n,
+    {
+        let Some(id) = iter.next() else {
+            assert forall|i:usize| running@.contains(i) implies #[trigger] overlaps.ensures((p,i),false) by {
+                assert(ids.contains(i));
+                let j = choose|j:int| 0 <= j < ids.len() && ids[j] == i;
+                assert(overlaps.ensures((p,ids[j]),false));
+            }
+            return None;
+        };
+        assert(*id == ids[n]);
+        assert(running@.contains(*id));
+        let hit = overlaps(p,*id);
+        assert(overlaps.ensures((p,*id),hit));
+        if hit { return Some(*id); }
+        proof {
+            n = n + 1;
+            assert(iter.remaining() =~= original.skip(n));
+        }
+    }
+}
+
 /// Missing predecessors can still complete. Any known unsuccessful predecessor
 /// blocks the operation, including when an earlier predecessor is missing.
 pub fn prerequisite_status(ids: &BTreeSet<String>, statuses: &BTreeMap<String, String>)
@@ -858,6 +908,36 @@ pub fn operation_result<R, O, I, M>(
     OperationRow { operation: id, status: status.to_string(), receipt, error, original: None }
 }
 
+pub(crate) fn exit_diagnostic(cause: Option<&str>, exit: String) -> (message: String)
+    ensures message@ == match cause {
+        None => exit@, Some(line) => line@ + " ("@ + exit@ + ")"@,
+    },
+{
+    let Some(line) = cause else { return exit; };
+    let mut text = line.to_string();
+    vstd::string::StringExecFns::append(&mut text," (");
+    vstd::string::StringExecFns::append(&mut text,exit.as_str());
+    vstd::string::StringExecFns::append(&mut text,")");
+    text
+}
+
+pub(crate) fn publication_diagnostic(previous: Option<String>, error: String) -> (message: String)
+    ensures message@ == match previous {
+        None => "operation original publication: "@ + error@,
+        Some(first) => first@ + "; operation original publication: "@ + error@,
+    },
+{
+    let mut text = match previous {
+        None => "operation original publication: ".to_string(),
+        Some(mut first) => {
+            vstd::string::StringExecFns::append(&mut first,"; operation original publication: ");
+            first
+        },
+    };
+    vstd::string::StringExecFns::append(&mut text,error.as_str());
+    text
+}
+
 /// Formatting an OS error is an adapter operation. The first error and the
 /// publication error are passed in that order, with the original receipt intact.
 pub fn published_operation<R,O,F>(row: OperationRow<R,O>, original: Result<O,String>, describe: F)
@@ -1086,6 +1166,70 @@ pub fn release_originals<'a, A, D>(
             _ => None,
         }
     } else { None }
+}
+
+/// Observe executed rows before blocked rows. An error must follow a successful prefix.
+pub(crate) fn ordered_observations<'a,T: 'a,O,F>(executed: &'a [T], blocked: &'a [T], observe: F)
+    -> (out: Result<Vec<O>,(Vec<O>,String)>)
+    where F: Fn(&'a T) -> Result<O,String>,
+    requires forall|r:&'a T| #[trigger] observe.requires((r,)),
+    ensures ({
+        let rows = executed@ + blocked@;
+        match out {
+            Ok(values) => values.len() == rows.len() &&
+                forall|i:int| 0 <= i < rows.len() ==> #[trigger] observe.ensures((&rows[i],),Ok(values@[i])),
+            Err((values,e)) => values.len() < rows.len() && observe.ensures((&rows[values.len() as int],),Err(e))
+                && forall|i:int| 0 <= i < values.len() ==> #[trigger] observe.ensures((&rows[i],),Ok(values@[i])),
+        }
+    }),
+{
+    let ghost rows = executed@ + blocked@;
+    let mut values = Vec::new();
+    for pass in 0..2usize
+        invariant
+            forall|r:&'a T| #[trigger] observe.requires((r,)),
+            rows == executed@ + blocked@,
+            values.len() == if pass == 0 { 0int } else if pass == 1 { executed.len() as int } else { rows.len() as int },
+            forall|i:int| 0 <= i < values.len() ==> #[trigger] observe.ensures((&rows[i],),Ok(values@[i])),
+    {
+        let group = if pass == 0 { executed } else { blocked };
+        let ghost offset = values.len();
+        for k in 0..group.len()
+            invariant
+                forall|r:&'a T| #[trigger] observe.requires((r,)),
+                rows == executed@ + blocked@, pass < 2,
+                offset == if pass == 0 { 0 } else { executed.len() },
+                group == if pass == 0 { executed } else { blocked },
+                values.len() == offset + k,
+                forall|i:int| 0 <= i < values.len() ==> #[trigger] observe.ensures((&rows[i],),Ok(values@[i])),
+        {
+            let row = &group[k];
+            assert(row == &rows[values.len() as int]);
+            let result = observe(row);
+            assert(observe.ensures((row,),result));
+            match result {
+                Ok(value) => values.push(value),
+                Err(error) => {
+                    assert(values.len() < rows.len());
+                    assert(observe.ensures((&rows[values.len() as int],),Err(error)));
+                    return Err((values,error));
+                },
+            }
+        }
+    }
+    Ok(values)
+}
+
+/// Disposal uses both observed originals or neither. A Runner failure is propagated.
+pub(crate) fn dispose_pair<'a,A,D,F>(pair: Option<(&'a A,&'a D)>, dispose:F)
+    -> (out:Result<(),String>)
+    where F: FnOnce(&'a A,&'a D) -> Result<(),String>,
+    requires forall|a:&'a A,d:&'a D| pair == Some((a,d)) ==> #[trigger] dispose.requires((a,d)),
+    ensures match pair {
+        None => out == Ok::<(),String>(()), Some((a,d)) => dispose.ensures((a,d),out),
+    },
+{
+    match pair { None => Ok(()), Some((a,d)) => dispose(a,d) }
 }
 
 pub fn process_record<T, E, F>(retained: Option<T>, compact: F) -> (out: Result<T, E>)

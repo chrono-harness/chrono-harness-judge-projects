@@ -16,6 +16,28 @@ pub(crate) fn exchange_result<F>(success: bool, writer: Result<(), String>, diag
     if success { writer } else { Err(diagnostic()) }
 }
 
+/// Both handles have been joined. A failed wait takes precedence over the writer.
+pub(crate) fn joined_reply<T,E,F>(wait: Result<(bool,T),String>, written: Result<Result<(),String>,E>,
+    panic_message: &str, diagnostic: F) -> (out: Result<T,String>)
+    where F: FnOnce(&T) -> String,
+    requires forall|t:&T| #[trigger] diagnostic.requires((t,)),
+    ensures match wait {
+        Err(e) => out == Err::<T,String>(e),
+        Ok((false, reply)) => out matches Err(e) && diagnostic.ensures((&reply,),e),
+        Ok((true, reply)) => match written {
+            Err(_) => out matches Err(e) && e@ == panic_message@,
+            Ok(Err(e)) => out == Err::<T,String>(e),
+            Ok(Ok(())) => out == Ok::<T,String>(reply),
+        },
+    },
+{
+    let (success,reply) = wait?;
+    let input = match written { Ok(result) => result, Err(_) => Err(panic_message.to_string()) };
+    exchange_result(success,input,|| -> (s:String) ensures diagnostic.ensures((&reply,),s),
+        { diagnostic(&reply) })?;
+    Ok(reply)
+}
+
 pub(crate) fn diagnostic_text<F>(empty: bool, text: &str, fallback: F) -> (result: String)
     where F: FnOnce() -> String,
     requires empty ==> fallback.requires(()),
@@ -62,7 +84,7 @@ pub struct Spec {
 pub(crate) type Streams = (i32, Vec<u8>, Vec<u8>);
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ed807ce1611f1bbb53ae0628d9e596ce220606664852b22849411133635b9214 Write the Runner request, join the writer and native child, and decode the response with exchange_result, first_match and stream_boundary.
+// verus-boundary e1d43b23d4dcc9bb7a3847f4a35ac8adc65169ba9946b910daf778f78aa2dbdc Supply Runner wait and writer outcomes to joined_reply before decoding the original binary streams.
 pub(crate) fn invoke(
     root: &Path,
     runner: &Path,
@@ -96,11 +118,13 @@ pub(crate) fn invoke(
         });
         (child.wait_with_output(), writer.join())
     });
-    let reply = reply.map_err(|e| e.to_string())?;
-    exchange_result(
-        reply.status.success(),
-        written.unwrap_or_else(|_| Err("runner input writer panicked".into())),
-        || String::from_utf8_lossy(&reply.stderr).trim_end().into(),
+    let reply = joined_reply(
+        reply
+            .map(|r| (r.status.success(), r))
+            .map_err(|e| e.to_string()),
+        written,
+        "runner input writer panicked",
+        |reply| String::from_utf8_lossy(&reply.stderr).trim_end().into(),
     )?;
     let end = crate::pair_checks::first_match(&reply.stdout, |b| *b == b'\n')
         .ok_or("runner response header missing")?;
@@ -121,7 +145,7 @@ pub(crate) fn invoke(
 
 /// Call one installed runner query while retaining the original caller's descriptors and cwd.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ea40b65d7d80121dc6637d71ab60978c40e0e331eef75a9840a95ed048206b6b Invoke the descriptor-preserving query, submit the wait and writer results to exchange_result and decode the JSON response through Runner.
+// verus-boundary 730641fd60dd0b73292f4e373d59c3c1c686c3e52ceba8a52b15645544980808 Supply native wait, writer and diagnostic text to joined_reply before Runner evidence decoding.
 pub(crate) fn query<T: serde::de::DeserializeOwned>(
     root: &Path,
     runner: &Path,
@@ -143,18 +167,18 @@ pub(crate) fn query<T: serde::de::DeserializeOwned>(
         let writer = scope.spawn(|| serde_json::to_writer(stdin, request));
         (child.wait_with_output(), writer.join())
     });
-    let output = output.map_err(|e| e.to_string())?;
-    exchange_result(
-        output.status.success(),
-        written
-            .map_err(|_| "installed runner input writer panicked".to_string())
-            .and_then(|result| result.map_err(|e| e.to_string())),
-        || {
-            String::from_utf8(output.stderr)
+    let output = joined_reply(
+        output
+            .map(|r| (r.status.success(), r))
+            .map_err(|e| e.to_string()),
+        written.map(|result| result.map_err(|e| e.to_string())),
+        "installed runner input writer panicked",
+        |output| {
+            std::str::from_utf8(&output.stderr)
                 .map(|message| {
                     diagnostic_text(
                         message.is_empty(),
-                        message.strip_suffix('\n').unwrap_or(&message),
+                        message.strip_suffix('\n').unwrap_or(message),
                         || format!("{operation} {}", output.status),
                     )
                 })

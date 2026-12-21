@@ -76,6 +76,81 @@ fn judge_response_preserves_findings_and_execution_severity() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn active_claim_scan_finds_late_conflicts_and_skips_absent_policies() {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    let running = BTreeSet::from([3, 7, 9]);
+    assert_eq!(
+        state::active_conflict(&running, None::<&usize>, |_, _| panic!()),
+        None
+    );
+    let seen = RefCell::new(Vec::new());
+    let check = |target: &usize, index: usize| {
+        seen.borrow_mut().push(index);
+        index == *target
+    };
+    assert_eq!(state::active_conflict(&running, Some(&7), check), Some(7));
+    assert_eq!(*seen.borrow(), [3, 7]);
+    seen.borrow_mut().clear();
+    assert_eq!(state::active_conflict(&running, Some(&8), check), None);
+    assert_eq!(*seen.borrow(), [3, 7, 9]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn operation_diagnostics_preserve_the_first_failure_and_exact_exit() {
+    let exit = "operation exit 7".to_owned();
+    assert_eq!(state::exit_diagnostic(None, exit.clone()), exit);
+    let first = state::exit_diagnostic(Some("E_VERUS_COVERAGE: missing proof"), exit);
+    assert_eq!(first, "E_VERUS_COVERAGE: missing proof (operation exit 7)");
+    assert_eq!(
+        state::publication_diagnostic(Some(first), "disk".into()),
+        "E_VERUS_COVERAGE: missing proof (operation exit 7); operation original publication: disk"
+    );
+    assert_eq!(
+        state::publication_diagnostic(None, "disk".into()),
+        "operation original publication: disk"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn terminal_observations_stop_before_later_rows_and_keep_the_prefix() {
+    let record = |id: &u8| {
+        assert_ne!(*id, 99);
+        if *id == 3 {
+            Err("first".to_owned())
+        } else {
+            Ok(*id + 10)
+        }
+    };
+    assert_eq!(
+        state::ordered_observations(&[1, 2], &[4], record),
+        Ok(vec![11, 12, 14])
+    );
+    assert_eq!(state::ordered_observations(&[], &[4], record), Ok(vec![14]));
+    assert_eq!(
+        state::ordered_observations(&[1, 3, 99], &[99], record),
+        Err((vec![11], "first".into()))
+    );
+    assert_eq!(
+        state::ordered_observations(&[1, 2], &[4, 3, 99], record),
+        Err((vec![11, 12, 14], "first".into()))
+    );
+    let pair = state::release_originals(true, "passed", true, true, Some(&7), Some(&11));
+    assert_eq!(
+        state::dispose_pair(pair, |a, d| {
+            assert_eq!((*a, *d), (7, 11));
+            Err("runner".into())
+        }),
+        Err("runner".into())
+    );
+    let held = state::release_originals(false, "passed", true, true, Some(&7), Some(&11));
+    assert_eq!(state::dispose_pair(held, |_, _| panic!()), Ok(()));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn worker_failures_retire_only_the_owned_claim() {
     use state::{OperationRow, WorkerFailure, accept_worker, launch_result, worker_failure};
     use std::collections::BTreeSet;

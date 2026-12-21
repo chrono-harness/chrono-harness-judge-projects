@@ -733,6 +733,30 @@ fn nonfirst_output_pair_holds_worker<M: state::operation_claims::Conflict>(
 }
 
 #[cfg(verus_keep_ghost)]
+fn dispatch_keeps_conflicts_pending_and_blocks_only_failed_prerequisites() {
+    use state::project_dispatch::{claim_candidate, Claim};
+    use state::Prerequisites;
+    use std::collections::BTreeSet;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let clear = |_: &BTreeSet<usize>| -> (hit:Option<usize>) ensures hit.is_none(), { None };
+    let busy = |_: &BTreeSet<usize>| -> (hit:Option<usize>) ensures hit == Some(2usize), { Some(2) };
+    let mut pending = BTreeSet::new();
+    let mut running = BTreeSet::new();
+    pending.insert(1usize);
+    pending.insert(3usize);
+    running.insert(2usize);
+    let conflict = claim_candidate(&mut pending,&mut running,1,2,Prerequisites::Passed,busy);
+    let waiting = claim_candidate(&mut pending,&mut running,1,2,Prerequisites::Waiting,clear);
+    let full = claim_candidate(&mut pending,&mut running,1,1,Prerequisites::Passed,clear);
+    assert(conflict == Claim::Wait && waiting == Claim::Wait && full == Claim::Wait);
+    let started = claim_candidate(&mut pending,&mut running,1,2,Prerequisites::Passed,clear);
+    let blocked = claim_candidate(&mut pending,&mut running,3,2,Prerequisites::Blocked,busy);
+    assert(started == Claim::Start && blocked == Claim::Block);
+    assert(!pending@.contains(1) && !pending@.contains(3));
+    assert(running@.contains(1) && running@.contains(2) && !running@.contains(3));
+}
+
+#[cfg(verus_keep_ghost)]
 fn capacity_and_failed_dependencies_change_different_sets() {
     use state::project_dispatch::{Claim, claim, scheduler_wait};
     use state::project_dispatch::{claim_effect,finish_or_hold};
@@ -1326,6 +1350,39 @@ fn report_limit_precedes_expansion_and_encoding_errors() {
     assert(too_big matches Err(e) && e@ == "limit"@);
     assert(invalid matches Err(e) && e@ == "E_COLLECTION_INPUT: unsupported report encoding"@);
     assert(inline == Ok::<u8,String>(1) && expanded == Ok::<u8,String>(8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn joined_exchange_preserves_wait_child_and_writer_precedence() {
+    use state::commands::joined_reply;
+    let diagnostic = |_:&u8| -> (s:String) ensures s@ == "child"@, { "child".to_string() };
+    let wait = joined_reply(Err("wait".to_string()),Err(()),"panic",diagnostic);
+    let child = joined_reply(Ok((false,1u8)),Err(()),"panic",diagnostic);
+    let writer = joined_reply(Ok((true,1u8)),Err(()),"panic",diagnostic);
+    let pipe = joined_reply(Ok((true,1u8)),Ok::<_,()>(Err("pipe".to_string())),"panic",diagnostic);
+    let good = joined_reply(Ok((true,7u8)),Ok::<_,()>(Ok(())),"panic",diagnostic);
+    assert(wait matches Err(e) && e@ == "wait"@);
+    assert(child matches Err(e) && e@ == "child"@);
+    assert(writer matches Err(e) && e@ == "panic"@);
+    assert(pipe matches Err(e) && e@ == "pipe"@);
+    assert(good == Ok::<u8,String>(7));
+}
+
+#[cfg(verus_keep_ghost)]
+fn output_query_failure_precedes_local_rejection_and_acquisition(path:&str) {
+    use state::operation_io::acquire_output;
+    let owns = state::path_components::compiler_owned(Some(path.as_bytes()),Some(path));
+    let absent = state::path_components::compiler_owned(None,None);
+    assert(owns && !absent);
+    let ok = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(true), { Ok(true) };
+    let fail = || -> (r:Result<bool,String>) ensures r matches Err(e) && e@ == "query"@, { Err("query".to_string()) };
+    let open = || -> (r:Result<(),String>) ensures r matches Err(e) && e@ == "open"@, { Err("open".to_string()) };
+    let first = acquire_output("--crate-type=lib",None,false,fail,open);
+    let invalid = acquire_output("--crate-type=lib",Some("so"),true,ok,open);
+    let owned = acquire_output("--crate-type=lib",Some("rlib"),true,ok,open);
+    assert(first matches Err(e) && e@ == "query"@);
+    assert(invalid matches Err(e) && e@ == "compiler output in the run directory must belong to this operation"@);
+    assert(owned matches Err(e) && e@ == "open"@);
 }
 
 #[cfg(verus_keep_ghost)]
