@@ -76,6 +76,21 @@ fn judge_response_preserves_findings_and_execution_severity() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn collected_test_sources_keep_order_and_stop_before_contradictory_status() {
+    use std::collections::BTreeMap;
+    let mut tests = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    let id = "test:run".to_owned();
+    for unit in ["one", "two"] {
+        assert!(state::record_coverage(&mut tests, &mut sources, &id, &"passed".to_owned(), unit));
+    }
+    assert!(!state::record_coverage(&mut tests, &mut sources, &id, &"failed".to_owned(), "three"));
+    assert_eq!(tests[&id], "passed");
+    assert_eq!(sources[&id], ["one", "two"]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn active_claim_scan_finds_late_conflicts_and_skips_absent_policies() {
     use std::cell::RefCell;
     use std::collections::BTreeSet;

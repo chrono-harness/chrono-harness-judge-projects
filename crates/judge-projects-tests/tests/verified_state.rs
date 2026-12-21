@@ -36,6 +36,95 @@ mod judge_response;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn tool_collection_preserves_scope_and_conflict_order() {
+    use state::project_dispatch::*;
+    let names = ["cc","sh"];
+    let other = ["cc","xx"];
+    let ok = same_tool_names(&names, &names);
+    let extra = same_tool_names(&["cc"], &["cc","sh"]);
+    let wrong = same_tool_names(&names, &other);
+    assert(ok);
+    assert(!extra);
+    assert(names@[1]@ != other@[1]@);
+    assert(!wrong);
+    let stale = retained_declaration(Some((1usize,true)),
+        |i:usize| -> (r:Option<bool>) ensures r == Some(false), { Some(false) },
+        || -> (r:Option<bool>) ensures r == Some(true), { Some(true) });
+    assert(stale == Some(false));
+    let bad = launcher_name("..",true,true);
+    let nested = launcher_name("a/b",true,true);
+    let host = tool_label(Some("bin/cc"),"/repo/bin/cc");
+    let outside = tool_label(None,"/bin/sh");
+    proof {
+        reveal_strlit("a/b");
+        assert("a/b"@[1] == '/');
+        assert("a/b"@.contains('/'));
+    }
+    assert(!bad && !nested && host@ == "host:"@ + "bin/cc"@ && outside@ == "external:"@ + "/bin/sh"@);
+    let shared = tool_destination(4u8,None,
+        |x:u8,p:&str| -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(2u8), { Err(2u8) });
+    let platform = tool_destination(4u8,Some("target"),
+        |x:u8,p:&str| -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(2u8), { Err(2u8) });
+    assert(shared == Ok::<u8,u8>(4u8) && platform == Err::<u8,u8>(2u8));
+    let warning = propagate_warning(Some("warning"),false,
+        |_:bool| -> (r:bool) ensures r, { true });
+    let error = propagate_warning(Some("error"),false,
+        |_:bool| -> (r:bool) ensures r, { true });
+    let relative = unknown_reference(false, || -> (r:bool) ensures !r, { false });
+    let absolute = unknown_reference(true, || -> (r:bool) ensures !r, { false });
+    assert(warning && !error && relative && !absolute);
+}
+
+#[cfg(verus_keep_ghost)]
+fn registration_binds_both_commits_and_prioritizes_local_errors() {
+    use state::registration::*;
+    let valid = view_identity(Some("r"),"r",Some(2),Some("a"),Some("b"),"a","b");
+    let reversed = view_identity(Some("r"),"r",Some(2),Some("b"),Some("a"),"a","b");
+    let more = view_identity(Some("r"),"r",Some(3),Some("a"),Some("b"),"a","b");
+    let stale = view_identity(Some("x"),"r",Some(2),Some("a"),Some("b"),"a","b");
+    assert(valid == (true,true) && reversed == (true,false) && more == (true,false) && stale == (false,false));
+    let both = binding_pair::<u8,u8>(None,None);
+    assert(both matches Err(e) && e@ == "E_GIT_FACTS: missing projects binding"@);
+    let malformed = impact_object(Some(4u8), false);
+    let absent = impact_object::<u8>(None, true);
+    let wrong = evidence_identity(None,"r");
+    assert(malformed.is_err() && absent.is_err() && wrong.is_err());
+    let live = evidence_directory(Some("live"),2u8,
+        || -> (r:Result<u8,String>) ensures r.is_err(), { Err("cwd".to_string()) });
+    let saved = evidence_directory(None,2u8,
+        || -> (r:Result<u8,String>) ensures r.is_err(), { Err("cwd".to_string()) });
+    assert(live.is_err() && saved == Ok::<u8,String>(2u8));
+    let inline = runtime_document(None,4u8,
+        |_:u8| -> (r:Result<u8,String>) ensures r.is_err(), { Err("read".to_string()) });
+    let invalid = runtime_document(Some(None),4u8,
+        |_:u8| -> (r:Result<u8,String>) ensures r.is_ok(), { Ok(5u8) });
+    let read = runtime_document(Some(Some("chrono-git-configs/v1")),4u8,
+        |_:u8| -> (r:Result<u8,String>) ensures r.is_err(), { Err("read".to_string()) });
+    assert(inline == Ok::<u8,String>(4u8) && invalid.is_err() && read.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
+fn replay_and_launch_do_not_recover_from_selected_source_failure() {
+    use state::evidence_query::collection_request;
+    use state::operation_claims::route_path;
+    use state::path_components::{search_path,path_candidate};
+    let replay = collection_request(1u8,Some(3u8),
+        |_:u8| -> (r:Result<(u8,u8),u8>) ensures r == Err::<(u8,u8),u8>(6u8), { Err(6u8) });
+    let current = collection_request(1u8,None,
+        |_:u8| -> (r:Result<(u8,u8),u8>) ensures r.is_err(), { Err(6u8) });
+    assert(replay == Err::<(u8,Option<u8>),u8>(6u8) && current == Ok::<_,u8>((1u8,None::<u8>)));
+    let missing = path_candidate(3u8,false);
+    let preferred = search_path(Some(3u8), || -> (r:Option<u8>) ensures r.is_none(), { None });
+    let absent = search_path(None, || -> (r:Option<u8>) ensures r.is_none(), { None });
+    assert(missing.is_none() && preferred == Ok::<u8,&str>(3u8) && absent.is_err());
+    let judge = route_path(true, || -> (r:u8) ensures r == 3, { 3u8 },
+        || -> (r:Result<u8,u8>) ensures r.is_err(), { Err(4u8) });
+    let tool = route_path(false, || -> (r:u8) ensures r == 3, { 3u8 },
+        || -> (r:Result<u8,u8>) ensures r.is_err(), { Err(4u8) });
+    assert(judge == Ok::<u8,u8>(3u8) && tool.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
 fn native_registration_rejects_missing_or_stale_inputs() {
     use state::evidence_query::{projected_job,native_binding,consumer};
     let same = projected_job(Some("unit"),Some("unit"));

@@ -197,6 +197,32 @@ fn collection_binds_the_registered_launcher_to_its_original() {
     files["endpoints"]["candidate"]["files"]["entry"] =
         json!({"presence":"present","location":program,"sha256":digest,"length":123});
     check(&both, &files, program, &path).unwrap();
+    let mut repeated = both.clone();
+    repeated["environment"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(both["environment"]["inputs"][1].clone());
+    assert_eq!(
+        retained_tool_input(root, "compiler", program, &path, &digest, &repeated, &files),
+        Some(false)
+    );
+    for name in ["", ".", "..", "a/b", "工具/bin"] {
+        let mut input = config.clone();
+        input["environment"]["inputs"][0]["location"] = json!(name);
+        let invalid = format!(".chrono-harness/bin/{name}");
+        assert_eq!(
+            retained_tool_input(
+                root,
+                "compiler",
+                &invalid,
+                &root.join(&invalid),
+                &digest,
+                &input,
+                &files
+            ),
+            None
+        );
+    }
     files["endpoints"]["candidate"]["files"]["entry"]["sha256"] = json!("c".repeat(64));
     assert!(check(&both, &files, program, &path).is_err());
 }
@@ -733,6 +759,38 @@ fn operation_result_streams_round_trip_through_the_runner_receipt_boundary() {
     })
     .unwrap();
     assert_eq!(serde_json::to_value(legacy).unwrap(), original);
+    let mut absent = original.clone();
+    absent["blocked"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("receipt");
+    let restored = restore_results_with(absent, |_| panic!("missing receipt")).unwrap();
+    assert_eq!(serde_json::to_value(restored).unwrap(), original);
+    let mut malformed = packed.clone();
+    malformed["executed"][0]["receipt"]["process"]["encoding"] = json!(null);
+    let result = restore_results_with(malformed, |_| Err("bad encoding".into()));
+    assert_eq!(result.unwrap_err(), "bad encoding");
+
+    for n in [9007199254740991u64, 9007199254740992, u64::MAX] {
+        let mut input = results.clone();
+        input.executed[0]
+            .receipt
+            .as_mut()
+            .unwrap()
+            .process
+            .timeout_seconds = Some(n);
+        let serialized = serde_json::to_value(input).unwrap();
+        let expected = if n < 9007199254740992 {
+            json!(n)
+        } else {
+            json!(n.to_string())
+        };
+        assert_eq!(
+            serialized["executed"][0]["receipt"]["process"]["timeout_seconds"],
+            expected
+        );
+    }
+
     let mut mixed = packed.clone();
     mixed["blocked"][0]["receipt"] = packed["executed"][0]["receipt"].clone();
     mixed["blocked"][0]["receipt"]["digest"] = json!("blocked-first");

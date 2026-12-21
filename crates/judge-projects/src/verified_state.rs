@@ -495,6 +495,57 @@ fn same_replacement(a: &Option<String>, b: &Option<String>) -> (equal: bool)
     }
 }
 
+fn append_source(sources:&mut BTreeMap<String,Vec<String>>, id:&String, source:&str)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(sources)),
+    ensures btree_map_inv(final(sources)),
+        final(sources).deep_view().dom() == old(sources).deep_view().dom().insert(id@),
+        final(sources).deep_view()[id@].len() ==
+            (if old(sources).deep_view().contains_key(id@) { old(sources).deep_view()[id@].len() } else { 0 }) + 1,
+        final(sources).deep_view()[id@].last() == source@,
+        old(sources).deep_view().contains_key(id@) ==> final(sources).deep_view()[id@].drop_last() == old(sources).deep_view()[id@],
+        forall|other: Seq<char>| other != id@ && old(sources).deep_view().contains_key(other) ==>
+            #[trigger] final(sources).deep_view()[other] == old(sources).deep_view()[other],
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    let mut names = sources.remove(id).unwrap_or(Vec::new());
+    names.push(source.to_string());
+    assert(names.deep_view() =~= names@.map_values(|v: String| v@));
+    sources.insert(id.clone(), names);
+}
+
+/// Reject contradictory test reports before either the status or its sources change.
+pub fn record_coverage(
+    tests: &mut BTreeMap<String, String>, sources: &mut BTreeMap<String, Vec<String>>,
+    id: &String, status: &String, source: &str,
+) -> (accepted: bool)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(tests)), btree_map_inv(old(sources)),
+    ensures btree_map_inv(final(tests)), btree_map_inv(final(sources)),
+
+        accepted == (!old(tests).deep_view().contains_key(id@) || old(tests).deep_view()[id@] == status.deep_view()),
+        accepted ==> final(tests).deep_view().dom() == old(tests).deep_view().dom().insert(id@),
+        accepted ==> final(tests).deep_view()[id@] == status.deep_view(),
+        accepted ==> forall|other: Seq<char>| other != id@ && old(tests).deep_view().contains_key(other) ==>
+            #[trigger] final(tests).deep_view()[other] == old(tests).deep_view()[other],
+        accepted ==> final(sources).deep_view().dom() == old(sources).deep_view().dom().insert(id@),
+        accepted ==> final(sources).deep_view()[id@].len() ==
+            (if old(sources).deep_view().contains_key(id@) { old(sources).deep_view()[id@].len() } else { 0 }) + 1,
+        accepted ==> final(sources).deep_view()[id@].last() == source@,
+        accepted && old(sources).deep_view().contains_key(id@) ==> final(sources).deep_view()[id@].drop_last() == old(sources).deep_view()[id@],
+        accepted ==> forall|other: Seq<char>| other != id@ && old(sources).deep_view().contains_key(other) ==>
+            #[trigger] final(sources).deep_view()[other] == old(sources).deep_view()[other],
+        !accepted ==> final(tests).deep_view() == old(tests).deep_view() && final(sources).deep_view() == old(sources).deep_view(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_order_compares_text(); }
+    if let Some(previous) = tests.get(id) {
+        if previous.as_str() != status.as_str() { return false; }
+    }
+    tests.insert(id.clone(),status.clone());
+    append_source(sources,id,source);
+    true
+}
+
 /// Merge one unit or global obligation, preserving source order and all other keys.
 pub fn record_removal(
     removed: &mut BTreeMap<String, Option<String>>, sources: &mut BTreeMap<String, Vec<String>>,
@@ -528,10 +579,7 @@ pub fn record_removal(
         };
         removed.insert(id.clone(), value);
     }
-    let mut names = sources.remove(id).unwrap_or(Vec::new());
-    names.push(source.to_string());
-    assert(names.deep_view() =~= names@.map_values(|v: String| v@));
-    sources.insert(id.clone(), names);
+    append_source(sources,id,source);
     true
 }
 
