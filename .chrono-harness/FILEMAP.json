@@ -1058,6 +1058,48 @@
       }
     },
     {
+      "path": "crates/judge-projects-tests/tests/fixtures/replay_runner.rs",
+      "owner": "judge-projects-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-projects-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-projects-tests/tests/verified_state.rs",
+            "operation": "verify.project-state-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/judge-projects-tests/tests/replay.rs",
+      "owner": "judge-projects-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:judge-projects-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/judge-projects-tests/tests/verified_state.rs",
+            "operation": "verify.project-state-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/judge-projects-tests/tests/fixtures/language-impacts.json",
       "owner": "judge-projects-tests",
       "surface": "test",

@@ -32,6 +32,13 @@ mod impact_summary;
 mod evidence_query;
 
 #[cfg(verus_keep_ghost)]
+mod replay;
+
+#[cfg(verus_keep_ghost)]
+#[path = "fixtures/replay_runner.rs"]
+mod replay_runner;
+
+#[cfg(verus_keep_ghost)]
 mod judge_response;
 
 verus! {
