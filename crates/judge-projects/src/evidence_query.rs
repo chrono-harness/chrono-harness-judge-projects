@@ -83,6 +83,53 @@ pub(crate) fn transform_receipt<T,E,F>(encoded: bool, transform: F) -> (result: 
     match observed { Ok(v) => Ok(Some(v)), Err(error) => Err(error) }
 }
 
+pub(crate) fn receipt_rows<T>(key:&str, rows:Option<T>) -> (out:Option<T>)
+    ensures out == if key@ == "blocked"@ || key@ == "executed"@ { rows } else { None },
+{
+    if receipt_section(key) { rows } else { None }
+}
+
+pub(crate) fn visit_receipt<T,E,F>(receipt:Option<T>, null:bool, visit:F) -> (out:Result<(),E>)
+    where F:FnOnce(T)->Result<(),E>,
+    requires forall|r:T| receipt == Some(r) && !null ==> #[trigger] visit.requires((r,)),
+    ensures match receipt {
+        Some(r) if !null => visit.ensures((r,),out),
+        _ => out == Ok::<(),E>(()),
+    },
+{
+    match receipt { Some(r) if !null => visit(r), _ => Ok(()) }
+}
+
+pub(crate) fn expand_record<T,E,F>(record:T, encoded:bool, expand:F) -> (out:Result<T,E>)
+    where F:FnOnce(T)->Result<T,E>,
+    requires encoded ==> expand.requires((record,)),
+    ensures if encoded { expand.ensures((record,),out) } else { out == Ok::<T,E>(record) },
+{
+    if encoded { expand(record) } else { Ok(record) }
+}
+
+pub(crate) fn collection_request<T,R,A,E,F>(current:T, retained:Option<R>, replay:F)
+    -> (out:Result<(T,Option<A>),E>)
+    where F:FnOnce(R)->Result<(T,A),E>,
+    requires forall|r:R| retained == Some(r) ==> #[trigger] replay.requires((r,)),
+    ensures match retained {
+        None => out == Ok::<_,E>((current,None)),
+        Some(r) => match out {
+            Ok((original,Some(map))) => replay.ensures((r,),Ok((original,map))),
+            Ok((_,None)) => false,
+            Err(e) => replay.ensures((r,),Err(e)),
+        },
+    },
+{
+    match retained {
+        None => Ok((current,None)),
+        Some(r) => match replay(r) {
+            Err(e) => Err(e),
+            Ok((original,map)) => Ok((original,Some(map))),
+        },
+    }
+}
+
 /// A preparation and a gather must identify the same two commits and manifest.
 pub(crate) struct GatherBinding {
     pub input_schema: bool,
@@ -289,7 +336,7 @@ pub fn validate_unit_environment(report: &Value) -> Result<(), String> {
 
 /// Keep the serde_json map's own order, including when a report has other fields.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 90f44016845d07493c728e0ac0ab2dca2d8cfdcd4ab2a4d09ddabaaaf7e834a3 Expose the serde_json sections selected by receipt_section to try_steps in original map and array order.
+// verus-boundary 9f9467be43124339a14493056bac03f5919f18b0b6e90860eff4f37892c358e1 Read JSON keys, arrays and nulls for receipt_rows and visit_receipt in try_steps order.
 fn map_receipts(
     result: &mut Value,
     transform: impl FnMut(&mut Value) -> Result<(), String>,
@@ -298,8 +345,7 @@ fn map_receipts(
         .as_object_mut()
         .into_iter()
         .flatten()
-        .filter(|(key, _)| receipt_section(key))
-        .filter_map(|(_, rows)| rows.as_array_mut())
+        .filter_map(|(key, rows)| receipt_rows(key, rows.as_array_mut()))
         .collect();
     let count = sections.len();
     crate::pair_checks::try_steps(
@@ -312,8 +358,8 @@ fn map_receipts(
                 (rows, transform),
                 count,
                 |(rows, mut transform), i| {
-                    let receipt = rows[i].get_mut("receipt").filter(|r| !r.is_null());
-                    receipt.map(&mut transform).transpose()?;
+                    let null = rows[i]["receipt"].is_null();
+                    visit_receipt(rows[i].get_mut("receipt"), null, &mut transform)?;
                     Ok::<_, String>((rows, transform))
                 },
             )?;
@@ -355,15 +401,14 @@ pub(crate) fn pack_results(root: &Path, runner: &Path, results: &Results) -> Res
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 163a751d822a20bf3a50fa7e00c94cfe14aab4912edf104ed295855a730efa5f Pass the JSON encoding tag to transform_receipt and deserialize the expanded results.
+// verus-boundary b19a59805c2ade68af5378d1314bb7fe28315984162f646be7742b6e59d932aa Supply the JSON encoding field presence and external expander to expand_record, then deserialize.
 pub fn restore_results_with(
     mut value: Value,
     mut expand: impl FnMut(Value) -> Result<Value, String>,
 ) -> Result<Results, String> {
     map_receipts(&mut value, |receipt| {
         let encoded = receipt["process"].get("encoding").is_some();
-        let _ = transform_receipt(encoded, || expand(receipt.take()))?
-            .map(|expanded| *receipt = expanded);
+        *receipt = expand_record(receipt.take(), encoded, &mut expand)?;
         Ok(())
     })?;
     serde_json::from_value(value).map_err(|e| e.to_string())
@@ -410,7 +455,7 @@ struct Collection {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1fb6835e5d0bd00dcf908d33cb468ffc042481a998bd309268500e58f441231d Supply live or retained request JSON and effective inputs to process_observation, require_all and verify_completion.
+// verus-boundary a453e9ad100122a7492e0970338970725adb8b9edc5a6eee2c8bc520cde60804 Read the live and retained requests and submit transport-map results through collection_request before verify_completion.
 pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
     let query: Collection = serde_json::from_reader(input).map_err(|error| error.to_string())?;
     let current = &query.request;
@@ -428,8 +473,10 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
         &registrations.runner(root)?,
         "retained-artifacts-v1",
     )?;
-    let (request, artifacts) =
-        process_observation(query.retained.as_ref(), |retained| -> Result<_, String> {
+    let (request, artifacts) = collection_request(
+        current,
+        query.retained.as_ref(),
+        |retained| -> Result<_, String> {
             let original = &retained.request;
             let observed = validate_retained_request_at(
                 &mut originals,
@@ -446,14 +493,11 @@ pub fn check_collection(root: &Path, input: impl Read) -> Result<(), String> {
             )?;
             Ok((
                 original,
-                Some(
-                    originals.call(
-                        json!({"operation":"transport-map","artifacts":retained.artifacts}),
-                    )?,
-                ),
+                originals
+                    .call(json!({"operation":"transport-map","artifacts":retained.artifacts}))?,
             ))
-        })?
-        .unwrap_or((current, None));
+        },
+    )?;
     verify_completion(
         &mut originals,
         request,

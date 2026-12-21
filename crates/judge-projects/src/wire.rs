@@ -23,6 +23,29 @@ pub fn lookup_program<T,E,P,S>(absolute: bool, separator: bool, direct: P, searc
     if absolute || separator { Ok(direct()) } else { search() }
 }
 
+pub(crate) fn search_path<T,F>(given:Option<T>, environment:F) -> (out:Result<T,&'static str>)
+    where F:FnOnce()->Option<T>,
+    requires given.is_none() ==> environment.requires(()),
+    ensures match given {
+        Some(p) => out == Ok::<T,&str>(p),
+        None => match out {
+            Ok(p) => environment.ensures((),Some(p)),
+            Err(e) => environment.ensures((),None) && e@ == "PATH is missing"@,
+        },
+    },
+{
+    match given {
+        Some(p) => Ok(p),
+        None => match environment() { Some(p) => Ok(p), None => Err("PATH is missing") },
+    }
+}
+
+pub(crate) fn path_candidate<T>(path:T, file:bool) -> (out:Option<T>)
+    ensures out == if file { Some(path) } else { None },
+{
+    if file { Some(path) } else { None }
+}
+
 pub fn regular_file<T,E,F,I>(regular: bool, read: F, invalid: I) -> (out: Result<T,E>)
     where F: FnOnce() -> Result<T,E>, I: FnOnce() -> E,
     requires regular ==> read.requires(()), !regular ==> invalid.requires(()),
@@ -454,7 +477,7 @@ impl Request {
 
 /// Resolve the invocation name before the native process service is available.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary edde646c1291bc1edea8850f3e0cb094cbfa955b2249b202da3811c9fac48283 Supply Unix PATH entries, the native file predicate and explicit path to lookup_program and first_match.
+// verus-boundary 67480c4f0622e729e61b0f585eebc4edf5051613822f1488f050dfb8bf570793 Observe Unix PATH directories and regular files for search_path, lookup_program, path_candidate and first_match.
 pub(crate) fn resolve_program(
     root: &Path,
     program: &str,
@@ -466,12 +489,15 @@ pub(crate) fn resolve_program(
         lookup_program(
             path.is_absolute(),
             program.contains('/'),
-            || Some(root.join(path)).filter(|p| p.is_file()),
+            || {
+                let candidate = root.join(path);
+                let file = candidate.is_file();
+                path_candidate(candidate, file)
+            },
             || -> Result<_, String> {
-                let search = search
-                    .map(std::ffi::OsString::from)
-                    .or_else(|| std::env::var_os("PATH"))
-                    .ok_or("PATH is missing")?;
+                let search = search_path(search.map(std::ffi::OsString::from), || {
+                    std::env::var_os("PATH")
+                })?;
                 let dirs: Vec<_> = std::env::split_paths(&search).collect();
                 Ok(crate::pair_checks::first_match(&dirs, |dir| {
                     root.join(dir).join(program).is_file()

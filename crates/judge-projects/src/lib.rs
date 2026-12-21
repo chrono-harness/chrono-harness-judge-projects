@@ -4,6 +4,10 @@
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+#[cfg(not(verus_keep_ghost))]
+use vstd::string::StrSliceExecFns;
 
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
@@ -286,6 +290,171 @@ pub(crate) fn report_identity(actual: [Option<&str>; 5], expected: UnitIdentity)
     has_text(actual[0],expected.base) && has_text(actual[1],expected.candidate)
         && has_text(actual[2],expected.tree) && has_text(actual[3],expected.registry)
         && has_text(actual[4],expected.context)
+}
+
+/// Both projections enumerate unique keys in BTree order.
+pub(crate) fn same_tool_names(expected: &[&str], actual: &[&str]) -> (same: bool)
+    ensures same == (expected.len() == actual.len() &&
+        forall|i:int| 0 <= i < expected.len() ==> #[trigger] expected@[i]@ == actual@[i]@),
+{
+    if expected.len() != actual.len() { return false; }
+    let mut i = 0;
+    while i < expected.len()
+        invariant i <= expected.len() == actual.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] expected@[j]@ == actual@[j]@,
+        decreases expected.len() - i,
+    {
+        if expected[i] != actual[i] { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Stop at the second matching declaration, keeping the first index for diagnostics and lookup.
+pub(crate) fn tool_match<'a,T,F>(rows: &'a [T], matches_row: F) -> (out: Option<(usize,bool)>)
+    where F: Fn(&'a T) -> bool,
+    requires forall|i:int| 0 <= i < rows.len() ==> #[trigger] matches_row.requires((&rows[i],)),
+    ensures match out {
+        None => forall|i:int| 0 <= i < rows.len() ==> #[trigger] matches_row.ensures((&rows[i],), false),
+        Some((k,unique)) => k < rows.len() && matches_row.ensures((&rows[k as int],),true)
+            && (forall|i:int| 0 <= i < k ==> #[trigger] matches_row.ensures((&rows[i],),false))
+            && if unique {
+                forall|i:int| k < i < rows.len() ==> #[trigger] matches_row.ensures((&rows[i],),false)
+            } else {
+                exists|i:int| k < i < rows.len() && #[trigger] matches_row.ensures((&rows[i],),true)
+            },
+    },
+{
+    let mut first: Option<usize> = None;
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j:int| 0 <= j < rows.len() ==> #[trigger] matches_row.requires((&rows[j],)),
+            first matches Some(k) ==> k < i && matches_row.ensures((&rows[k as int],),true),
+            forall|j:int| 0 <= j < i && first != Some(j as usize) ==>
+                #[trigger] matches_row.ensures((&rows[j],),false),
+        decreases rows.len() - i,
+    {
+        if matches_row(&rows[i]) {
+            if let Some(k) = first {
+                assert(matches_row.ensures((&rows[i as int],), true));
+                return Some((k,false));
+            }
+            first = Some(i);
+        }
+        i += 1;
+    }
+    match first { None => None, Some(k) => Some((k,true)) }
+}
+
+pub(crate) fn direct_tool(relative:bool, same_path:bool) -> (yes:bool)
+    ensures yes == (!relative && same_path),
+{
+    !relative && same_path
+}
+
+pub(crate) fn launcher_member(owner:Option<&str>, id:&str, location:Option<&str>, name:&str)
+    -> (yes:bool)
+    ensures yes == (field_text(owner) == Some(id@) && field_text(location) == Some(name@)),
+{
+    has_text(owner,id) && has_text(location,name)
+}
+
+pub(crate) fn launcher_name(name:&str, schema_v5:bool, exact_path:bool) -> (ok:bool)
+    ensures ok == (schema_v5 && exact_path && name@ != ""@ && name@ != "."@ &&
+        name@ != ".."@ && !name@.contains('/')),
+{
+    if !schema_v5 || !exact_path || name == "" || name == "." || name == ".." { return false; }
+    let len = name.unicode_len();
+    let mut chars = name.chars();
+    let mut i = 0;
+    while i < len
+        invariant chars.remaining() == name@.skip(i as int), i <= len == name@.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] name@[j] != '/',
+        decreases name@.len() - i,
+    {
+        let Some(ch) = chars.next() else { return false; };
+        if ch == '/' { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// A stale or ambiguous direct declaration precludes launcher fallback.
+pub(crate) fn retained_declaration<D,L>(direct:Option<(usize,bool)>, read:D, launcher:L)
+    -> (out:Option<bool>)
+    where D:FnOnce(usize)->Option<bool>, L:FnOnce()->Option<bool>,
+    requires direct.is_none() ==> launcher.requires(()),
+        forall|i:usize| direct == Some((i,true)) ==> #[trigger] read.requires((i,)),
+    ensures match direct {
+        Some((i,true)) => read.ensures((i,),out),
+        Some((_,false)) => out == Some(false),
+        None => launcher.ensures((),out),
+    },
+{
+    match direct {
+        Some((i,true)) => read(i),
+        Some((_,false)) => Some(false),
+        None => launcher(),
+    }
+}
+
+pub(crate) fn retained_bytes(launcher: Option<(&str,bool)>, location:Option<&str>,
+    presence:Option<&str>, declared:Option<&str>, has_digest:bool, has_length:bool,
+    observed:Option<&str>, digest:&str) -> (bound:bool)
+    ensures bound == (field_text(declared) == Some("present"@) && !has_digest && !has_length
+        && field_text(observed) == Some(digest@) && match launcher {
+            None => true,
+            Some((name, unique)) => unique && field_text(location) == Some(name@)
+                && field_text(presence) == Some("present"@),
+        }),
+{
+    let valid = match launcher {
+        None => true,
+        Some((name,unique)) => launcher_input(unique,name,location,presence),
+    };
+    tool_input(valid && has_text(declared,"present") && !has_digest && !has_length,observed,digest)
+}
+
+pub(crate) fn tool_label(relative:Option<&str>, absolute:&str) -> (label:String)
+    ensures label@ == match relative {
+        Some(p) => "host:"@ + p@,
+        None => "external:"@ + absolute@,
+    },
+{
+    let (prefix,path) = match relative { Some(p) => ("host:",p), None => ("external:",absolute) };
+    let mut label = prefix.to_string();
+    vstd::string::StringExecFns::append(&mut label,path);
+    label
+}
+
+pub(crate) fn tool_destination<'a,S,E,F>(tools:S, platform:Option<&'a str>, select:F)
+    -> (out:Result<S,E>)
+    where F:FnOnce(S,&'a str)->Result<S,E>,
+    requires forall|name:&'a str| platform == Some(name) ==> #[trigger] select.requires((tools,name)),
+    ensures match platform {
+        None => out == Ok::<S,E>(tools),
+        Some(name) => select.ensures((tools,name),out),
+    },
+{
+    match platform { None => Ok(tools), Some(name) => select(tools,name) }
+}
+
+pub(crate) fn propagate_warning<S,F>(level:Option<&str>, warnings:S, append:F) -> (out:S)
+    where F:FnOnce(S)->S,
+    requires field_text(level) == Some("warning"@) ==> append.requires((warnings,)),
+    ensures if field_text(level) == Some("warning"@) { append.ensures((warnings,),out) }
+        else { out == warnings },
+{
+    if has_text(level,"warning") { append(warnings) } else { warnings }
+}
+
+pub(crate) fn unknown_reference<F>(absolute:bool, listed:F) -> (bad:bool)
+    where F: FnOnce()->bool,
+    requires !absolute ==> listed.requires(()),
+    ensures if absolute { !bad } else { listed.ensures((),!bad) },
+{
+    !absolute && !listed()
 }
 
 /// The current effective input must contain the executable observed by the unit.
@@ -2112,7 +2281,7 @@ fn validate_original_entry(
     .map_err(String::from)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cca56773db176db7946f0f419ff278d15a4d27125a67edb3057c558b2f8c2200 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
+// verus-boundary 5eb9a1be6789536342ee4668e9e8d6688e812516d6f12f149b8140336f3634c0 Project ordered tool names for same_tool_names and supply Routes, Filemap and candidate bytes in try_steps order.
 fn validate_declared_tools(
     originals: &mut runtime_session::Session,
     plan: &Execution,
@@ -2123,10 +2292,12 @@ fn validate_declared_tools(
     let expected: BTreeSet<_> = plan
         .operations
         .iter()
-        .map(|op| op.method.tool.clone())
+        .map(|op| op.method.tool.as_str())
         .collect();
+    let expected: Vec<_> = expected.into_iter().collect();
+    let actual: Vec<_> = plan.tools.keys().map(String::as_str).collect();
     require_all(
-        &[plan.tools.keys().cloned().collect::<BTreeSet<_>>() == expected],
+        &[same_tool_names(&expected, &actual)],
         "E_COLLECTION_INPUT: original tool set",
     )?;
     let entries: Vec<_> = plan.tools.iter().collect();
@@ -2165,13 +2336,17 @@ fn validate_declared_tools(
             validate_collected_tool_origin(&plan.root, program, &tool.path, retained, |relative| {
                 let files = r.filemap["files"].as_array().unwrap();
                 branch(
-                    first_match(files, |file| file["path"] == relative).is_some(),
+                    first_match(files, |file| has_text(file["path"].as_str(), relative)).is_some(),
                     || {
                         let current: std::path::PathBuf =
                             originals.call(json!({"operation":"checked-path","path":relative}))?;
                         require_all(
-                            &[wire::sha256(&fs::read(current).map_err(|e| e.to_string())?)
-                                == tool.sha256],
+                            &[has_text(
+                                Some(&wire::sha256(
+                                    &fs::read(current).map_err(|e| e.to_string())?,
+                                )),
+                                &tool.sha256,
+                            )],
                             "E_COLLECTION_INPUT: candidate tool bytes differ",
                         )?;
                         Ok(true)
@@ -2187,7 +2362,7 @@ fn validate_declared_tools(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dda6748bec62fd62c8624ca89a300d165016953990fdfc7eb08562b333ecf7ca Supply the registered program, original path and candidate JSON to first_match, launcher_input and tool_input.
+// verus-boundary 168f3b15397b8c928b9960ab384fb70e1b7eb8fb87e5e16910858d6b17c5d3bc Supply path and JSON observations to tool_match, retained_declaration and retained_bytes.
 pub fn retained_tool_input(
     root: &Path,
     id: &str,
@@ -2198,48 +2373,52 @@ pub fn retained_tool_input(
     effective: &Value,
 ) -> Option<bool> {
     let inputs = config["environment"]["inputs"].as_array()?;
-    let direct = |i: &Value| {
-        i.get("relative_to_tool").is_none()
-            && i["location"].as_str().is_some_and(|p| root.join(p) == path)
-    };
-    // A registered entry takes precedence even if its original is missing or stale.
-    let (index, launcher) = if let Some(index) = first_match(inputs, direct) {
-        if first_match(&inputs[index + 1..], direct).is_some() {
-            return Some(false);
-        }
-        (index, None)
-    } else {
-        let name = program.strip_prefix(".chrono-harness/bin/")?;
-        if config["schema_version"] != 5
-            || matches!(name, "" | "." | "..")
-            || name.contains('/')
-            || root.join(program).as_os_str() != path.as_os_str()
-        {
-            return None;
-        }
-        let member = |i: &Value| i["relative_to_tool"] == id && i["location"] == name;
-        let index = first_match(inputs, member)?;
-        let unique = first_match(&inputs[index + 1..], member).is_none();
-        (index, Some((name, unique)))
-    };
-    let input = &inputs[index];
-    let observed = &effective["endpoints"]["candidate"]["files"][input["id"].as_str()?];
-    let bound = launcher.is_none_or(|(name, unique)| {
-        launcher_input(
-            unique,
-            name,
-            observed["location"].as_str(),
-            observed["presence"].as_str(),
+    let direct = tool_match(inputs, |i| {
+        direct_tool(
+            i.get("relative_to_tool").is_some(),
+            i["location"].as_str().is_some_and(|p| root.join(p) == path),
         )
     });
-    Some(tool_input(
-        bound
-            && input["presence"] == "present"
-            && input.get("sha256").is_none()
-            && input.get("length").is_none(),
-        observed["sha256"].as_str(),
-        digest,
-    ))
+    let read = |index: usize, launcher| {
+        let input = &inputs[index];
+        let observed = &effective["endpoints"]["candidate"]["files"][input["id"].as_str()?];
+        Some(retained_bytes(
+            launcher,
+            observed["location"].as_str(),
+            observed["presence"].as_str(),
+            input["presence"].as_str(),
+            input.get("sha256").is_some(),
+            input.get("length").is_some(),
+            observed["sha256"].as_str(),
+            digest,
+        ))
+    };
+    retained_declaration(
+        direct,
+        |index| read(index, None),
+        || {
+            let name = program.strip_prefix(".chrono-harness/bin/")?;
+            branch(
+                launcher_name(
+                    name,
+                    config["schema_version"] == 5,
+                    root.join(program).as_os_str() == path.as_os_str(),
+                ),
+                || {
+                    let (index, unique) = tool_match(inputs, |i| {
+                        launcher_member(
+                            i["relative_to_tool"].as_str(),
+                            id,
+                            i["location"].as_str(),
+                            name,
+                        )
+                    })?;
+                    read(index, Some((name, unique)))
+                },
+                || None,
+            )
+        },
+    )
 }
 
 /// Check the origin of a tool after Routes has validated its original observation.
@@ -2270,7 +2449,7 @@ pub fn validate_collected_tool_origin(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary eec791e68f80210fbbaa9cb07b9e8bf13b1e3fa0f80ebd4184e45e261e6faa2d Project the Routes plan and version streams into per-tool JSON with first_match and try_steps.
+// verus-boundary fe2b610fa6d05c2f2ef0f70f7ecf43be26130af75b347019c542bea849ff49e7 Decode Routes and render relative or external paths through tool_label in try_steps order.
 fn unit_tools(report: &Value) -> Result<serde_json::Map<String, Value>, String> {
     let judges = report["judges"].as_array().ok_or("judges")?;
     let route = &judges[first_match(judges, |row| row["id"] == "routes").ok_or("routes")?];
@@ -2280,18 +2459,18 @@ fn unit_tools(report: &Value) -> Result<serde_json::Map<String, Value>, String> 
     let entries: Vec<_> = plan.tools.iter().collect();
     try_steps(serde_json::Map::new(), entries.len(), |mut tools, i| {
         let (id, t) = entries[i];
-        let path = t
-            .path
-            .strip_prefix(&plan.root)
-            .map(|p| format!("host:{}", p.display()))
-            .unwrap_or_else(|_| format!("external:{}", t.path.display()));
+        let relative = t.path.strip_prefix(&plan.root).ok();
+        let path = tool_label(
+            relative.map(|p| p.to_string_lossy()).as_deref(),
+            &t.path.to_string_lossy(),
+        );
         tools.insert(id.clone(),json!({"program":t.program,"path":path,"sha256":t.sha256,"version_argv":&t.version.argv[1..],"version_stdout_sha256":t.version.stdout_sha256,"version_stderr_sha256":t.version.stderr_sha256}));
         Ok(tools)
     })
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2b1ad29f275fc52e201566e25bdf0c1064abb419998d02700517e33e6eca4604 Index JSON observations by native platform and submit each previous value to consistent_observation via try_steps.
+// verus-boundary ced502de02ac53c206a9b5009b114548b23c551a5ad93eb2d4e2d898666b18a0 Resolve native platform JSON through tool_destination and submit each prior value to consistent_observation.
 fn merge_unit_tools(
     tools: &mut serde_json::Map<String, Value>,
     report: &Value,
@@ -2303,14 +2482,13 @@ fn merge_unit_tools(
             .as_str()
             .ok_or("native tool platform")
     })?;
-    let tools = match platform {
-        Some(name) => tools
+    let tools = tool_destination(tools, platform, |tools, name| {
+        tools
             .entry(name)
             .or_insert_with(|| json!({}))
             .as_object_mut()
-            .ok_or("native tool observations")?,
-        None => tools,
-    };
+            .ok_or("native tool observations")
+    })?;
     let mut entries = unit_tools(report)?.into_iter();
     let count = entries.len();
     try_steps(
@@ -2331,20 +2509,25 @@ fn merge_unit_tools(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 00be8d0c3a3c0d90a4ce37a22d8263c816cd4ba8c03d677b1e11fea501e1266e Serialize the unit and finding for warning levels matched by has_text.
+// verus-boundary d273ebb5e4b747fc5ffe33c0d4f341d6d2c6364ec955bbf10ca09a14c1b4bed1 Serialize the unit and finding selected by propagate_warning in try_steps order.
 fn append_unit_warnings(
     warnings: &mut Vec<Value>,
     unit: &str,
     report: &Value,
 ) -> Result<(), String> {
     let findings = report["findings"].as_array().ok_or("unit findings")?;
-    warnings.extend(
-        findings
-            .iter()
-            .filter(|f| has_text(f["level"].as_str(), "warning"))
-            .map(|finding| json!({"unit":unit,"finding":finding})),
-    );
-    Ok(())
+    try_steps(warnings, findings.len(), |warnings, i| {
+        let finding = &findings[i];
+        Ok(propagate_warning(
+            finding["level"].as_str(),
+            warnings,
+            |warnings| {
+                warnings.push(json!({"unit":unit,"finding":finding}));
+                warnings
+            },
+        ))
+    })
+    .map(|_| ())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -2367,7 +2550,7 @@ fn read_unit_report(
     })
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7eda10c273501001fa08ad83f7a4d89be0697d92ac8d0e10a04a5770f2fee231 Project native Results maps through try_steps, consistent_observation and record_removal into the replay source indexes.
+// verus-boundary 21d06b4b3de41a31ba66eb51ae956e43c64735fa19d8f8c9e57cfbbb0a27dbe1 Read ordered Results entries for record_coverage and record_removal in try_steps order.
 fn original_coverage(
     results: &Results,
     unit: &str,
@@ -2383,17 +2566,13 @@ fn original_coverage(
         entries.len(),
         |(tests, sources), i| {
             let (test, status) = entries[i];
-            let matches = tests.get(test).map(|previous| previous == status);
             require_all(
-                &[verified_state::consistent_observation(matches)],
+                &[verified_state::record_coverage(
+                    tests, sources, test, status, unit,
+                )],
                 "E_COLLECTION_INPUT",
             )
             .map_err(|e| format!("{e}: conflicting test coverage: {test}"))?;
-            tests.insert(test.clone(), status.clone());
-            sources
-                .entry(test.clone())
-                .or_default()
-                .push(unit.to_owned());
             Ok::<_, String>((tests, sources))
         },
     )?;
@@ -2701,12 +2880,14 @@ fn verify_completion(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 19368ddca6af97fc3537e1d2018ebac96acce38dc68366988ab4dc71b50876ae Supply decoded levels, path references and evidence digests to retained_finding and retained_status in try_steps order.
+// verus-boundary fc4dd091de8ab2ad75b60921a4a535ca4713bc3bc073874e593438967f17c5d9 Supply paths, levels and digests to unknown_reference, retained_finding and retained_status in try_steps order.
 fn validate_retained_response(req: &Request, response: &Response) -> Result<(), String> {
     try_steps((), response.findings.len(), |(), i| {
         let finding = &response.findings[i];
         let unknown = first_match(&finding.delta_refs, |p| {
-            !p.starts_with('/') && first_match(&req.delta, |d| d.path == *p).is_none()
+            unknown_reference(p.starts_with('/'), || {
+                first_match(&req.delta, |d| has_text(Some(&d.path), p)).is_some()
+            })
         });
         require_all(
             &[retained_finding(
@@ -2719,8 +2900,9 @@ fn validate_retained_response(req: &Request, response: &Response) -> Result<(), 
             "E_COLLECTION_INPUT: invalid retained finding",
         )
     })?;
-    let errors = first_match(&response.findings, |f| f.level == "error").is_some();
-    let warnings = first_match(&response.findings, |f| f.level == "warning").is_some();
+    let errors = first_match(&response.findings, |f| has_text(Some(&f.level), "error")).is_some();
+    let warnings =
+        first_match(&response.findings, |f| has_text(Some(&f.level), "warning")).is_some();
     require_all(
         &[retained_status(&response.status, errors, warnings)],
         "E_COLLECTION_INPUT: retained response status/findings mismatch",

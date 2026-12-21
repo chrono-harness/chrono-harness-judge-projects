@@ -38,6 +38,30 @@ pub fn route_program<'a>(tool: Option<Option<&'a str>>, judge: Option<Option<&'a
         },
     }
 }
+pub(crate) fn route_path<T,E,J,P>(judge:bool, join:J, resolve:P) -> (out:Result<T,E>)
+    where J:FnOnce()->T, P:FnOnce()->Result<T,E>,
+    requires judge ==> join.requires(()), !judge ==> resolve.requires(()),
+    ensures if judge { out matches Ok(p) && join.ensures((),p) } else { resolve.ensures((),out) },
+{
+    if judge { Ok(join()) } else { resolve() }
+}
+
+pub(crate) fn write_timeout<S,T,D,N>(timeout:Option<u64>, sink:S, decimal:D, normal:N) -> (out:T)
+    where D:FnOnce(S,u64)->T, N:FnOnce(S)->T,
+    requires forall|n:u64| timeout == Some(n) && n > 9007199254740991 ==>
+        #[trigger] decimal.requires((sink,n)),
+        (timeout.is_none() || timeout.unwrap() <= 9007199254740991) ==> normal.requires((sink,)),
+    ensures match timeout {
+        Some(n) if n > 9007199254740991 => decimal.ensures((sink,n),out),
+        _ => normal.ensures((sink,),out),
+    },
+{
+    match exact_observation_timeout(timeout) {
+        Some(seconds) => decimal(sink,seconds),
+        None => normal(sink),
+    }
+}
+
 pub(crate) fn decimal_timeout(parsed: Option<u64>, canonical: bool) -> (out: Option<u64>)
     ensures out == match parsed {
         Some(seconds) if canonical && seconds > 9007199254740991 => Some(seconds),
@@ -307,7 +331,7 @@ pub struct Routes<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Routes<'a> {
-    // verus-boundary 5cc649d2cde244937d1d476db48944ab9a44a2f96b4b529683968d6d15eb51fe Read registry JSON and PATH, resolve the route_program selection and observe the selected image in bound.
+    // verus-boundary 01425efac4a8537c989f862010281519f0e2443a48b2f3cbcb9856fa7757a015 Read registry and PATH for route_program and route_path, then observe the resolved image in bound.
     pub fn new(root: &'a Path, registry: &Registry, environment: &Value) -> Result<Self, String> {
         let name = "chrono-judge-routes";
         let tools = registry.config()["tools"]
@@ -325,11 +349,11 @@ impl<'a> Routes<'a> {
         )?;
         let environment: BTreeMap<String, String> =
             serde_json::from_value(environment.clone()).map_err(|e| e.to_string())?;
-        let path = if judge_path {
-            root.join(program)
-        } else {
-            resolve_program(root, program, environment.get("PATH").map(String::as_str))?
-        };
+        let path = route_path(
+            judge_path,
+            || root.join(program),
+            || resolve_program(root, program, environment.get("PATH").map(String::as_str)),
+        )?;
         let protocol = &registry.config()["protocol"];
         Self::bound(
             root,
@@ -488,19 +512,22 @@ pub(crate) mod timeout_wire {
         }
     }
 
-    // verus-boundary 9c163f84c352b7c00dc09037428a31dffc6b6167e83059ce726e34011b5b35f5 Encode the process timeout from exact_observation_timeout in the JSON receipt.
+    // verus-boundary 53d8737db87c4dec2faa5be560bc8b0f381148b71d7d2eefe29bafb9da255ac1 Serialize the process or its decimal timeout through write_timeout.
     pub fn observation<S: Serializer>(
         process: &crate::wire::ProcessResult,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         use serde::Serialize;
-        if let Some(seconds) = crate::receipt::exact_observation_timeout(process.timeout_seconds) {
-            let mut value = serde_json::to_value(process).map_err(serde::ser::Error::custom)?;
-            value["timeout_seconds"] = serde_json::Value::String(seconds.to_string());
-            value.serialize(s)
-        } else {
-            process.serialize(s)
-        }
+        super::write_timeout(
+            process.timeout_seconds,
+            s,
+            |s, seconds| {
+                let mut value = serde_json::to_value(process).map_err(serde::ser::Error::custom)?;
+                value["timeout_seconds"] = serde_json::Value::String(seconds.to_string());
+                value.serialize(s)
+            },
+            |s| process.serialize(s),
+        )
     }
 
     pub mod optional {
