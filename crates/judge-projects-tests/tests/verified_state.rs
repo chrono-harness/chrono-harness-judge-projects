@@ -39,6 +39,10 @@ mod replay;
 mod replay_runner;
 
 #[cfg(verus_keep_ghost)]
+#[path = "plan_trace.rs"]
+mod native_trace;
+
+#[cfg(verus_keep_ghost)]
 mod judge_response;
 
 verus! {

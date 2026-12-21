@@ -1,3 +1,6 @@
+#![allow(unexpected_cfgs)]
+#![cfg(not(verus_keep_ghost))]
+
 use chrono_judge_projects::plan_trace::PlanTrace;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier, Mutex};
