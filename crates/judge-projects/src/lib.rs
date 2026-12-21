@@ -13,9 +13,9 @@ use vstd::string::StrSliceExecFns;
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 #[cfg(not(verus_keep_ghost))]
-use pair_checks::{branch, first_match, process_observation, require_all, try_steps};
-#[cfg(not(verus_keep_ghost))]
-use verified_state::process_record;
+use pair_checks::{
+    branch, first_match, process_observation, project_rows, require_all, selected_value, try_steps,
+};
 
 #[cfg(verus_keep_ghost)]
 use super::Prerequisites;
@@ -25,6 +25,98 @@ use super::path_components::Status;
 use verified_state::Prerequisites;
 
 verus! {
+pub(crate) fn native_or_local<T>(native:Option<T>, local:T) -> (value:T)
+    ensures value == match native { Some(n) => n, None => local },
+{
+    match native { Some(n) => n, None => local }
+}
+
+/// Native registrations are authoritative even when their input projection failed.
+pub(crate) fn replay_inputs<T,F>(native:Option<Option<Result<T,String>>>, local:F) -> (out:Result<T,String>)
+    where F:FnOnce()->Result<T,String>,
+    requires native.is_none() ==> local.requires(()),
+    ensures match native {
+        None => local.ensures((),out),
+        Some(None) => out matches Err(e) && e@ == "native unit effective inputs missing"@,
+        Some(Some(result)) => out == result,
+    },
+{
+    match native {
+        None => local(),
+        Some(None) => Err("native unit effective inputs missing".to_string()),
+        Some(Some(result)) => result,
+    }
+}
+
+pub(crate) fn bound_context(bytes:bool, base:Option<&str>, candidate:Option<&str>,
+    from:&str, to:&str) -> (ok:bool)
+    ensures ok == (bytes && field_text(base) == Some(from@) && field_text(candidate) == Some(to@)),
+{
+    bytes && has_text(base,from) && has_text(candidate,to)
+}
+
+pub(crate) fn emit_helpers<T,F>(len:usize, render:F) -> (out:Option<T>)
+    where F:FnOnce()->T,
+    requires len > 0 ==> render.requires(()),
+    ensures match out { None => len == 0, Some(t) => len > 0 && render.ensures((),t) },
+{
+    if len == 0 { None } else { Some(render()) }
+}
+
+pub(crate) fn receipt_entry<'a,T>(operation:&'a String, receipt:Option<&'a T>)
+    -> (out:Option<(&'a String,&'a T)>)
+    ensures out == match receipt { Some(r) => Some((operation,r)), None => None },
+{
+    match receipt { Some(r) => Some((operation,r)), None => None }
+}
+
+pub(crate) fn first_receipt<T,F>(first:Option<usize>, read:F) -> (out:Option<T>)
+    where F:FnOnce(usize)->Option<T>,
+    requires forall|i:usize| first == Some(i) ==> #[trigger] read.requires((i,)),
+    ensures match first { None => out.is_none(), Some(i) => read.ensures((i,),out) },
+{
+    match first { None => None, Some(i) => read(i) }
+}
+
+pub(crate) fn unit_has_peer<'a,F>(unit:Option<&'a str>, find:F) -> (out:bool)
+    where F:FnOnce(&'a str)->bool,
+    requires forall|u:&'a str| unit == Some(u) ==> #[trigger] find.requires((u,)),
+    ensures match unit { None => !out, Some(u) => find.ensures((u,),out) },
+{
+    match unit { None => false, Some(u) => find(u) }
+}
+
+pub(crate) fn only_plan<'a,T>(plans:&'a [T]) -> (out:Result<&'a T,&'static str>)
+    ensures match out {
+        Ok(plan) => plans.len() == 1 && plan == &plans[0],
+        Err(e) => plans.len() != 1 && e@ == "E_ROUTE_MISSING: checked execution plan"@,
+    },
+{
+    if plans.len() == 1 { Ok(&plans[0]) } else { Err("E_ROUTE_MISSING: checked execution plan") }
+}
+
+pub(crate) fn plan_dispatch<T,C,D>(collect:bool, check:C, dispatch:D) -> (out:Result<Option<T>,String>)
+    where C:FnOnce()->Result<(),String>, D:FnOnce()->Result<T,String>,
+    requires collect ==> check.requires(()), !collect ==> dispatch.requires(()),
+    ensures if collect {
+        exists|r:Result<(),String>| #[trigger] check.ensures((),r)
+            && out == match r { Ok(()) => Ok(None), Err(e) => Err(e) }
+    } else {
+        exists|r:Result<T,String>| #[trigger] dispatch.ensures((),r)
+            && out == match r { Ok(d) => Ok(Some(d)), Err(e) => Err(e) }
+    },
+{
+    if collect {
+        let result = check();
+        assert(check.ensures((),result));
+        match result { Ok(()) => Ok(None), Err(e) => Err(e) }
+    } else {
+        let result = dispatch();
+        assert(dispatch.ensures((),result));
+        match result { Ok(d) => Ok(Some(d)), Err(e) => Err(e) }
+    }
+}
+
 pub fn evaluate_scope<D,S,T,C,F>(plan:Option<D>, state:S, collect:C, run:F) -> (out:T)
     where C:FnOnce(S)->T, F:FnOnce(S,D)->T,
     requires plan.is_none() ==> collect.requires((state,)),
@@ -311,7 +403,7 @@ pub(crate) fn same_tool_names(expected: &[&str], actual: &[&str]) -> (same: bool
 }
 
 /// Stop at the second matching declaration, keeping the first index for diagnostics and lookup.
-pub(crate) fn tool_match<'a,T,F>(rows: &'a [T], matches_row: F) -> (out: Option<(usize,bool)>)
+pub(crate) fn first_and_unique<'a,T,F>(rows: &'a [T], matches_row: F) -> (out: Option<(usize,bool)>)
     where F: Fn(&'a T) -> bool,
     requires forall|i:int| 0 <= i < rows.len() ==> #[trigger] matches_row.requires((&rows[i],)),
     ensures match out {
@@ -1215,7 +1307,7 @@ fn check_selected_coverage(
 /// observations retained by each unit; it never reconstructs or replays a
 /// process locally.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6b7f28b0cdc1f02a3467885d2a56a9acb4bc8d75dd4c69c8c38f82926319f66f Read, restage and persist transport JSON in try_steps order under admit_report_unit, reserve_report, executable_pins, successful_unit and required_units_present.
+// verus-boundary e938550bf630c9f852468719ea5a66c103868e234b1ceddbb1d503835705240f Read the manifest and transport observations for collect_manifest and admit_report_unit, then supply exclusive file creation and comparison to retain_report.
 fn collect_reports(
     req: &Request,
     plan: &Execution,
@@ -1223,10 +1315,7 @@ fn collect_reports(
     registrations: &Registry,
     effective: &Value,
 ) -> Result<(Results, CollectedCompletion), String> {
-    let wire::Scope::Collect { manifest } = req.scope.as_ref().ok_or("collection scope missing")?
-    else {
-        return Err("collection requires collect scope".into());
-    };
+    let manifest = wire::collect_manifest(req.scope.as_ref())?;
     let units: BTreeMap<String, wire::Unit> =
         serde_json::from_value(req.observations["execution_units"]["units"].clone())
             .map_err(|e| format!("E_COLLECTION_INPUT: units: {e}"))?;
@@ -1357,27 +1446,25 @@ fn collect_reports(
             )
             .map_err(|e| format!("{e}: supplied executable pin differs: {}", input.unit))?;
             process_observation(
-                input
-                    .artifacts
-                    .as_ref()
-                    .filter(|_| registrations.config()["schema_version"] == 5),
+                selected_value(
+                    registrations.config()["schema_version"] == 5,
+                    input.artifacts.as_ref(),
+                )
+                .flatten(),
                 |transport| {
                     originals.call::<()>(json!({"operation":"check-preparation","binding":report["request"]["observations"]["preparation"],"transport":transport}))
                 },
             )?;
-            let native = native_sources
-                .as_deref()
-                .map(|sources| {
-                    evidence_query::native_unit_source(
-                        sources,
-                        &input.unit,
-                        &input.path,
-                        &input.sha256,
-                        &json!(input.artifacts),
-                        &report,
-                    )
-                })
-                .transpose()?;
+            let native = process_observation(native_sources.as_deref(), |sources| {
+                evidence_query::native_unit_source(
+                    sources,
+                    &input.unit,
+                    &input.path,
+                    &input.sha256,
+                    &json!(input.artifacts),
+                    &report,
+                )
+            })?;
             let unit_results = validate_unit_report(
                 originals,
                 reader,
@@ -1437,23 +1524,22 @@ fn collect_reports(
             let retained_path = format!(".chrono-harness/state/import-{}.json", input.sha256);
             let destination: std::path::PathBuf =
                 originals.call(json!({"operation":"checked-path","path":retained_path}))?;
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&destination)
-            {
-                Ok(mut file) => {
+            verified_state::retain_report(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&destination),
+                |mut file| {
                     use std::io::Write;
-                    file.write_all(&report_bytes).map_err(|e| e.to_string())?;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    require_all(
-                        &[fs::read(&destination).map_err(|e| e.to_string())? == report_bytes],
-                        "E_COLLECTION_INPUT: retained original replaced",
-                    )?;
-                }
-                Err(e) => return Err(e.to_string()),
-            }
+                    file.write_all(&report_bytes).map_err(|e| e.to_string())
+                },
+                || {
+                    fs::read(&destination)
+                        .map(|bytes| bytes == report_bytes)
+                        .map_err(|e| e.to_string())
+                },
+                |e| (e.kind() == std::io::ErrorKind::AlreadyExists, e.to_string()),
+            )?;
             merge_unit_tools(
                 tools,
                 &report,
@@ -1497,12 +1583,12 @@ fn collect_reports(
     check_selected_coverage(&selected_ids, &tests)?;
     let requests = registrations.retirements.as_ref().map_err(Clone::clone)?;
     let deferred = registrations.downstream;
-    let retired: Vec<_> = req.impact["retired_tests"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let retired = project_rows(
+        req.impact["retired_tests"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice),
+        Value::as_str,
+    );
     try_steps(
         (&mut removed, &mut removal_sources),
         retired.len(),
@@ -1558,7 +1644,7 @@ fn collect_reports(
 /// original coordinates; only typed endpoint and declaration projections are
 /// compared with the current collection request.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a58bc1594290502cea780284b9c0f8064878dfe7ee89f9eb54642d005ab85897 Adapt retained-judges, Routes, Registration and Filemap protocol fields to unit_projection, report_identity, unchanged_checkout, contribution, unit_plan_receipt, checked_process and require_all.
+// verus-boundary 153be09fe9fd9a4b2e371dec22b29945e5da5c9da8f2d198de891a3518a57dd4 Read retained-judges and Routes results and submit ordered project_rows to unit_projection, checked_process and the bound report checks.
 fn validate_unit_report(
     originals: &mut runtime_session::Session,
     reader: &mut runtime_session::Session,
@@ -1621,7 +1707,7 @@ fn validate_unit_report(
         )
     })?;
     let local_registry = registrations;
-    let registrations = native_registry.as_ref().unwrap_or(local_registry);
+    let registrations = native_or_local(native_registry.as_ref(), local_registry);
     let expected_registry = branch(
         native.is_some(),
         || &top_request.registries.digest,
@@ -1681,11 +1767,13 @@ fn validate_unit_report(
     let judges_cfg = registrations.judges()["judges"]
         .as_array()
         .ok_or("E_COLLECTION_INPUT: configured judges missing")?;
-    let observed: Vec<_> = records
-        .iter()
-        .filter(|record| !record["process"].is_null())
-        .map(|record| json!({"id":record["id"],"sha256":record["process"]["sha256"]}))
-        .collect();
+    let observed = project_rows(records, |record| {
+        branch(
+            !record["process"].is_null(),
+            || Some(json!({"id":record["id"],"sha256":record["process"]["sha256"]})),
+            || None,
+        )
+    });
     require_all(
         &[report["judge_sha256"] == wire::digest(&observed)?],
         "E_COLLECTION_INPUT",
@@ -1779,10 +1867,11 @@ fn validate_unit_report(
                     current_effective,
                     &restored,
                     || {
-                        let views = verified
-                            .get("impact_views")
-                            .filter(|v| v.is_object())
-                            .ok_or("E_COLLECTION_INPUT: original Filemap view missing")?;
+                        let views = selected_value(
+                            verified["impact_views"].is_object(),
+                            &verified["impact_views"],
+                        )
+                        .ok_or("E_COLLECTION_INPUT: original Filemap view missing")?;
                         let source = json!({"request_id":top_request.request_id,"commits":[top_request.base.commit,top_request.candidate.commit],"impact_views":views});
                         local_registry.native_filemap_impact(
                             declaration_root,
@@ -1795,7 +1884,7 @@ fn validate_unit_report(
             })
         },
     )?;
-    let unit_impact = unit_impact.as_ref().unwrap_or(&req.impact);
+    let unit_impact = native_or_local(unit_impact.as_ref(), &req.impact);
     let artifact_dirs: Vec<String> =
         reader.call(json!({"operation":"artifact-directories","config":registrations.config()}))?;
     evidence_query::check_unit_declarations(
@@ -1811,7 +1900,7 @@ fn validate_unit_report(
         .is_none()
     });
     let hidden = first_match(&top_request.checkout.index_flags, |flag| {
-        flag.tag.is_empty() || verified_state::hidden_index(flag.tag.as_bytes())
+        verified_state::invalid_index_tag(flag.tag.as_bytes())
     });
     require_all(
         &[
@@ -1825,9 +1914,7 @@ fn validate_unit_report(
                 hidden,
             )
             .is_ok(),
-            top_request.observations["run"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty()),
+            evidence_query::nonempty_name(top_request.observations["run"].as_str()).is_some(),
         ],
         "E_COLLECTION_INPUT: original root/run/declaration binding",
     )?;
@@ -2031,11 +2118,11 @@ fn validate_unit_report(
         &[results.removed == expected_removed],
         "E_COLLECTION_INPUT: original removal obligations differ",
     )?;
-    let receipts: BTreeMap<_, _> = results
-        .executed
-        .iter()
-        .filter_map(|r| r.receipt.as_ref().map(|receipt| (&r.operation, receipt)))
-        .collect();
+    let receipts: BTreeMap<_, _> = project_rows(&results.executed, |r| {
+        receipt_entry(&r.operation, r.receipt.as_ref())
+    })
+    .into_iter()
+    .collect();
     let checked = routes.query(
         "check-plan-receipts-v1",
         &json!({"plan":route_plan,"receipts":receipts}),
@@ -2073,9 +2160,7 @@ fn validate_unit_report(
     let helper_evidence = assertion_helpers(registrations.projects(), &route_plan, &results)?;
     require_all(
         &[projects.outputs.get("assertion_helpers")
-            == (!helper_evidence.is_empty())
-                .then(|| json!(helper_evidence))
-                .as_ref()],
+            == emit_helpers(helper_evidence.len(), || json!(helper_evidence)).as_ref()],
         "E_COLLECTION_INPUT",
     )
     .map_err(|e| {
@@ -2155,7 +2240,7 @@ fn report_bytes(
 /// Validate the transported original context and declared input closure for
 /// both contributions and their finalized collector proof.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a413bd0f11e0e90978c52ec51f404fdcafe8414d7705ad06280c5a23e371cfbf Transfer retained context, scope and preparation observations from Runner to require_all and process_observation before selecting original inputs.
+// verus-boundary 2b5f760b928dccab8d9e362e79d744b511749b022fd3d0413ee9586ef0bbf970 Supply original context and preparation to bound_context and native_or_local, then bind the input result through replay_inputs.
 fn validate_retained_request_at(
     originals: &mut runtime_session::Session,
     req: &Request,
@@ -2166,7 +2251,7 @@ fn validate_retained_request_at(
     native: Option<&Registry>,
 ) -> Result<Value, String> {
     let mut reader = runtime_session::Session::open(root, &r.runner(root)?, "judge-evidence-v1")?;
-    let r = native.unwrap_or(r);
+    let r = native_or_local(native, r);
     reader.call::<()>(json!({"operation":"validate-request","request":req}))?;
     let ctx: Value = reader.decode(&artifact_text(
         originals,
@@ -2175,11 +2260,13 @@ fn validate_retained_request_at(
         transport,
     )?)?;
     require_all(
-        &[
+        &[bound_context(
             wire::digest(&ctx)? == req.context.sha256,
-            ctx["base"] == req.base.commit,
-            ctx["candidate"] == req.candidate.commit,
-        ],
+            ctx["base"].as_str(),
+            ctx["candidate"].as_str(),
+            &req.base.commit,
+            &req.candidate.commit,
+        )],
         "E_COLLECTION_INPUT: original context bytes differ",
     )?;
     process_observation(
@@ -2202,10 +2289,14 @@ fn validate_retained_request_at(
             let prepared = &binding["result"];
             require_all(
                 &[
-                    prepared["base"] == req.base.commit,
-                    prepared["candidate"] == req.candidate.commit,
+                    bound_context(
+                        prepared["context"]["semantic_digest"] == req.context.sha256,
+                        prepared["base"].as_str(),
+                        prepared["candidate"].as_str(),
+                        &req.base.commit,
+                        &req.candidate.commit,
+                    ),
                     prepared["scope"] == json!(req.scope),
-                    prepared["context"]["semantic_digest"] == req.context.sha256,
                 ],
                 "original preparation differs from full request",
             )
@@ -2215,14 +2306,8 @@ fn validate_retained_request_at(
     )?;
     validate_original_entry(&mut reader, req, r)?;
     reader.close()?;
-    process_record(
-        process_observation(native, |registry| {
-            registry
-                .effective_inputs
-                .as_ref()
-                .ok_or("native unit effective inputs missing")?
-                .clone()
-        })?,
+    replay_inputs(
+        native.map(|registry| registry.effective_inputs.clone()),
         || {
             r.evidence(
                 root,
@@ -2362,7 +2447,7 @@ fn validate_declared_tools(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 168f3b15397b8c928b9960ab384fb70e1b7eb8fb87e5e16910858d6b17c5d3bc Supply path and JSON observations to tool_match, retained_declaration and retained_bytes.
+// verus-boundary 26b1e46269f7ff2dd4729dd0895a55c3b9e8d82897993543851bb353325c621f Supply path and JSON observations to first_and_unique, retained_declaration and retained_bytes.
 pub fn retained_tool_input(
     root: &Path,
     id: &str,
@@ -2373,7 +2458,7 @@ pub fn retained_tool_input(
     effective: &Value,
 ) -> Option<bool> {
     let inputs = config["environment"]["inputs"].as_array()?;
-    let direct = tool_match(inputs, |i| {
+    let direct = first_and_unique(inputs, |i| {
         direct_tool(
             i.get("relative_to_tool").is_some(),
             i["location"].as_str().is_some_and(|p| root.join(p) == path),
@@ -2405,7 +2490,7 @@ pub fn retained_tool_input(
                     root.join(program).as_os_str() == path.as_os_str(),
                 ),
                 || {
-                    let (index, unique) = tool_match(inputs, |i| {
+                    let (index, unique) = first_and_unique(inputs, |i| {
                         launcher_member(
                             i["relative_to_tool"].as_str(),
                             id,
@@ -2601,7 +2686,7 @@ fn original_coverage(
 
 /// Revalidate the original source closure for every complete consumer, without historical execution.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3ab97d12e7201df6fc019c7abe7a7ce17a3414296b60fe8b4d9bb09c28aa2406 Supply manifest, report and session projections to try_steps, source_bound, executable_pins and completed_originals before closing the reader.
+// verus-boundary f2587ba3fe71b6fac2fd1cd4a881f20ff65775da62247dc79a385f3dc0e9bd30 Read the manifest and resolved reports using native_or_local, project_rows, source_bound and completed_originals.
 fn verify_completion(
     originals: &mut runtime_session::Session,
     req: &Request,
@@ -2765,20 +2850,17 @@ fn verify_completion(
                 "E_COLLECTION_INPUT: completion source projection differs",
             )?;
             append_unit_warnings(warnings, &unit, &report)?;
-            let resolved: Value = originals.call(json!({"operation":"resolve-map","artifacts":source.get("retained_artifacts").unwrap_or(&json!({})),"closure":artifacts}))?;
-            let native = native_sources
-                .as_deref()
-                .map(|sources| {
-                    evidence_query::native_unit_source(
-                        sources,
-                        &unit,
-                        source["path"].as_str().ok_or("original path")?,
-                        source["sha256"].as_str().ok_or("original digest")?,
-                        &source["artifacts"],
-                        &report,
-                    )
-                })
-                .transpose()?;
+            let resolved: Value = originals.call(json!({"operation":"resolve-map","artifacts":native_or_local(source.get("retained_artifacts"), &json!({})),"closure":artifacts}))?;
+            let native = process_observation(native_sources.as_deref(), |sources| {
+                evidence_query::native_unit_source(
+                    sources,
+                    &unit,
+                    source["path"].as_str().ok_or("original path")?,
+                    source["sha256"].as_str().ok_or("original digest")?,
+                    &source["artifacts"],
+                    &report,
+                )
+            })?;
             let verified = validate_unit_report(
                 originals,
                 reader,
@@ -2824,12 +2906,12 @@ fn verify_completion(
         },
     )?;
     let requests = r.retirements.as_ref().map_err(Clone::clone)?;
-    let retired: Vec<_> = req.impact["retired_tests"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let retired = project_rows(
+        req.impact["retired_tests"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice),
+        Value::as_str,
+    );
     try_steps(
         (&mut removed, &mut removal_sources),
         retired.len(),
@@ -2990,7 +3072,7 @@ pub fn judge(req: &Request) -> Response {
 /// Check only helper operations explicitly assigned assertion responsibility for a selected test.
 /// The checked execution plan and the retained direct process identify what actually ran.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8de1d12f18a73612def71d459185dbc512e2625965c0cbd95d747eaab7848251 Decode assertion tables and emit matched helper evidence using try_steps, assertion_production, selected_assertion_plan, assertion_receipt and assertion_receipt_matches.
+// verus-boundary ad3e004a3fdb34ce4f5ef038b5a955c4e2b2089827ce5d3eded7e3d78906babe Decode helper tables for assertion_production and first_receipt, then serialize checked assertion_receipt_matches evidence.
 pub(crate) fn assertion_helpers(
     projects: &Value,
     plan: &crate::routes::Execution,
@@ -3021,14 +3103,7 @@ pub(crate) fn assertion_helpers(
                                 &columns,
                                 dedicated["tests_for"].as_str(),
                             )
-                            .map_err(|error| match error {
-                                pair_checks::AssertionProductionError::MissingProduction => {
-                                    "E_TEST_PAIR: assertion helper has no production unit"
-                                }
-                                pair_checks::AssertionProductionError::MissingLanguage => {
-                                    "production language missing"
-                                }
-                            })?;
+                            .map_err(pair_checks::assertion_problem)?;
                             let production = &members[production];
                             let entries: Vec<_> = helpers.iter().collect();
                             try_steps(
@@ -3052,12 +3127,12 @@ pub(crate) fn assertion_helpers(
                                                     )?;
                                                     require_all(&[first_named_operation(&selected.operations,name,String::as_str).is_some()],"E_TEST_BINDING")
                         .map_err(|e|format!("{e}: {test} assertion helper {name} is absent from its registered execution plan"))?;
-                                                    let actual = first_named_operation(
+                                                    let index = first_named_operation(
                                                         &results.executed,
                                                         name,
                                                         |entry| entry.operation.as_str(),
-                                                    )
-                                                    .and_then(|i| {
+                                                    );
+                                                    let actual = first_receipt(index, |i| {
                                                         results.executed[i].receipt.as_ref()
                                                     });
                                                     let status =
@@ -3122,7 +3197,7 @@ pub(crate) fn assertion_helpers(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dafb5154e738bebdfebbbf1a95271c1d3a19bcaabab3c0530ba43b7dd626ef09 Project request, impact and route JSON into evaluate_scope and try_steps, emit the resulting tests and evidence using execution_status and execution_outcome.
+// verus-boundary 87a178c2ad6ce87baec61a1235d037a97213acadeb0a2086dc82dfcb5a4e267a Supply plans, scope and ownership observations to only_plan, plan_dispatch, evaluate_scope and unit_has_peer before emitting results.
 fn evaluate(
     req: &Request,
     response: &mut Response,
@@ -3140,25 +3215,18 @@ fn evaluate(
         .ok_or("registration live inputs missing")?
         .as_ref()
         .map_err(Clone::clone)?;
-    let plans: Vec<_> = req
-        .prior_results
-        .iter()
-        .filter_map(|r| r.outputs.get("execution_plan"))
-        .collect();
-    require_all(
-        &[plans.len() == 1],
-        "E_ROUTE_MISSING: checked execution plan",
-    )?;
-    let plan: Execution = serde_json::from_value(plans[0].clone()).map_err(|e| e.to_string())?;
+    let plans = project_rows(&req.prior_results, |r| r.outputs.get("execution_plan"));
+    let plan: Execution =
+        serde_json::from_value((*only_plan(&plans)?).clone()).map_err(|e| e.to_string())?;
     let routes = Routes::new(
         &req.candidate.root,
         &r,
         &req.observations["environment"]["effective"],
     )?;
-    let dispatch = branch(
-        matches!(req.scope, Some(wire::Scope::Collect { .. })),
-        || routes.check(&plan).map(|_| None),
-        || routes.dispatch(&plan).map(Some),
+    let dispatch = plan_dispatch(
+        wire::collect_manifest(req.scope.as_ref()).is_ok(),
+        || routes.check(&plan),
+        || routes.dispatch(&plan),
     )?;
     require_all(
         &[
@@ -3230,10 +3298,8 @@ fn evaluate(
         |response, dispatch| {
             snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
             let mut results = execute(&plan, &routes, &dispatch, routes.runner())?;
-            results.scope = match &req.scope {
-                Some(wire::Scope::Unit { unit }) => Some(format!("unit:{unit}")),
-                _ => None,
-            };
+            let unit = wire::scope_unit(req.scope.as_ref());
+            results.scope = unit.map(|id| pair_checks::owner_key("unit", id));
             wire::execution_status(&mut response.status, results.has_errors());
             let requests = r.retirements.as_ref().map_err(Clone::clone)?;
             let deferred = r.downstream;
@@ -3246,27 +3312,27 @@ fn evaluate(
                         .ok_or_else(|| format!("E_REQUIRED_TEST_REMOVED: {removed}"))?;
                     results.removed.insert(removed.clone(), target.clone());
                     process_observation(target.as_ref(), |replacement| -> Result<(), String> {
-                        let assigned_to_peer = match &req.scope {
-                            Some(wire::Scope::Unit { unit }) => req.observations["execution_units"]
-                                ["units"]
+                        let assigned_to_peer = unit_has_peer(unit, |unit| {
+                            let rows: Vec<_> = req.observations["execution_units"]["units"]
                                 .as_object()
                                 .into_iter()
                                 .flatten()
-                                .any(|(owner, definition)| {
-                                    peer_assignment(
-                                        owner,
-                                        unit,
-                                        first_match(
-                                            definition["tests"]
-                                                .as_array()
-                                                .map_or(&[][..], Vec::as_slice),
-                                            |test| has_text(test.as_str(), replacement),
-                                        )
-                                        .is_some(),
+                                .collect();
+                            first_match(&rows, |(owner, definition)| {
+                                peer_assignment(
+                                    owner,
+                                    unit,
+                                    first_match(
+                                        definition["tests"]
+                                            .as_array()
+                                            .map_or(&[][..], Vec::as_slice),
+                                        |test| has_text(test.as_str(), replacement),
                                     )
-                                }),
-                            _ => false,
-                        };
+                                    .is_some(),
+                                )
+                            })
+                            .is_some()
+                        });
                         branch(
                             verified_state::replacement_covered(
                                 results.tests.get(replacement),
@@ -3296,9 +3362,9 @@ fn evaluate(
                 evidence_query::pack_results(&req.candidate.root, routes.runner(), &results)?,
             );
             let helpers = assertion_helpers(r.projects(), &plan, &results)?;
-            response.outputs.extend(
-                (!helpers.is_empty()).then(|| ("assertion_helpers".to_owned(), json!(helpers))),
-            );
+            response.outputs.extend(emit_helpers(helpers.len(), || {
+                ("assertion_helpers".to_owned(), json!(helpers))
+            }));
             snapshot_with_reader(&req.candidate.commit, &artifacts, reader)?;
             r.evidence(&req.candidate.root, req, json!({"mode":"live"}))
                 .map_err(|e| format!("E_EVIDENCE_UNRESOLVED: post-execution {e}"))?;

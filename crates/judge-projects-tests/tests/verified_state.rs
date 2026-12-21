@@ -36,6 +36,54 @@ mod judge_response;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn collection_or_dispatch_preserves_plan_and_failure() {
+    use state::project_dispatch::*;
+    let plans = [1u8,2u8];
+    let duplicate = only_plan(&plans);
+    let absent = only_plan::<u8>(&[]);
+    assert(duplicate.is_err() && absent.is_err());
+    let collect = plan_dispatch(true,
+        || -> (r:Result<(),String>) ensures r.is_ok(), { Ok(()) },
+        || -> (r:Result<u8,String>) ensures r.is_err(), { Err("run".to_string()) });
+    assert(collect == Ok::<Option<u8>,String>(None));
+    let failed = plan_dispatch(false,
+        || -> (r:Result<(),String>) ensures r.is_ok(), { Ok(()) },
+        || -> (r:Result<u8,String>) ensures r.is_err(), { Err("run".to_string()) });
+    assert(failed.is_err());
+    let missing = replay_inputs::<u8,_>(Some(None),
+        || -> (r:Result<u8,String>) ensures r.is_ok(), { Ok(6u8) });
+    let invalid = replay_inputs(Some(Some(Err("native".to_string()))),
+        || -> (r:Result<u8,String>) ensures r.is_ok(), { Ok(6u8) });
+    assert(missing.is_err());
+    assert(invalid matches Err(e) && e@ == "native"@);
+    let stale = bound_context(true,Some("b"),Some("a"),"a","b");
+    assert(!stale);
+}
+
+#[cfg(verus_keep_ghost)]
+fn missing_helper_and_peer_assignments_stay_absent() {
+    use state::project_dispatch::*;
+    let absent = first_receipt(Some(0usize),
+        |i:usize| -> (r:Option<u8>) ensures i == 0 ==> r.is_none(), { None });
+    let empty = emit_helpers(0, || -> (x:u8) ensures x == 1, { 1u8 });
+    let present = emit_helpers(1, || -> (x:u8) ensures x == 2, { 2u8 });
+    let peer = unit_has_peer(None, |_:&str| -> (v:bool) ensures v, { true });
+    assert(!peer && absent.is_none() && empty.is_none() && present == Some(2u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn script_and_cross_owner_output_rules_keep_the_first_error() {
+    use state::pair_checks::*;
+    let script = script_path("script", || -> (r:Result<(),u8>) ensures r.is_err(), { Err(7u8) });
+    let project = script_path("project", || -> (r:Result<(),u8>) ensures r.is_err(), { Err(7u8) });
+    let same = output_collision(true,true,true);
+    let inner = output_collision(false,true,false);
+    let outer = output_collision(false,false,true);
+    let other = member_of(Some("b"),"a");
+    assert(script.is_err() && project.is_ok() && !same && inner && outer && !other);
+}
+
+#[cfg(verus_keep_ghost)]
 fn tool_collection_preserves_scope_and_conflict_order() {
     use state::project_dispatch::*;
     let names = ["cc","sh"];

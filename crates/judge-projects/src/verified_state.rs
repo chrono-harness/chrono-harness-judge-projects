@@ -83,6 +83,50 @@ pub fn hidden_index(tag: &[u8]) -> (hidden: bool)
     (b'a' <= first && first <= b'z') || (tag.len() == 1 && first == b'S')
 }
 
+/// Only a name collision allows comparison with an existing retained file.
+pub(crate) fn retain_report<T,E,W,R,D>(opened:Result<T,E>, write:W, compare:R, failed:D)
+    -> (out:Result<(),String>)
+    where W:FnOnce(T)->Result<(),String>, R:FnOnce()->Result<bool,String>,
+        D:FnOnce(E)->(bool,String),
+    requires forall|f:T| opened == Ok::<T,E>(f) ==> #[trigger] write.requires((f,)),
+        forall|e:E| opened == Err::<T,E>(e) ==> #[trigger] failed.requires((e,)),
+        opened.is_err() ==> compare.requires(()),
+    ensures match opened {
+        Ok(f) => write.ensures((f,),out),
+        Err(e) => exists|collision:bool, reason:String| #[trigger] failed.ensures((e,),(collision,reason))
+            && if collision {
+                exists|result:Result<bool,String>| #[trigger] compare.ensures((),result)
+                    && match result {
+                        Ok(true) => out.is_ok(),
+                        Ok(false) => out matches Err(s) && s@ == "E_COLLECTION_INPUT: retained original replaced"@,
+                        Err(s) => out == Err::<(),String>(s),
+                    }
+            } else { out == Err::<(),String>(reason) },
+    },
+{
+    match opened {
+        Ok(file) => write(file),
+        Err(error) => {
+            let (collision,reason) = failed(error);
+            assert(failed.ensures((error,),(collision,reason)));
+            if !collision { return Err(reason); }
+            let same = compare();
+            assert(compare.ensures((),same));
+            match same {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("E_COLLECTION_INPUT: retained original replaced".to_string()),
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
+pub(crate) fn invalid_index_tag(tag:&[u8]) -> (bad:bool)
+    ensures bad == (tag.len() == 0 || (97 <= tag@[0] <= 122) || (tag.len() == 1 && tag@[0] == 83)),
+{
+    tag.is_empty() || hidden_index(tag)
+}
+
 pub fn unchanged_checkout(head: &str, candidate: &str, tracked_count: usize,
     unregistered: Option<usize>, hidden: Option<usize>) -> (out: Result<(), &'static str>)
     ensures out.is_ok() == (head@ == candidate@ && tracked_count == 0 && unregistered.is_none() && hidden.is_none()),

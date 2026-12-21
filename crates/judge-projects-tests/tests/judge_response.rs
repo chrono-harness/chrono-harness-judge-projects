@@ -76,6 +76,20 @@ fn judge_response_preserves_findings_and_execution_severity() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn retained_report_only_compares_after_a_name_collision() {
+    use state::retain_report;
+    let describe = |e: &str| (e == "exists", e.to_owned());
+    let no_write = |_:u8| -> Result<(),String> { panic!("no file was opened") };
+    let no_read = || -> Result<bool,String> { panic!("unexpected comparison") };
+    assert_eq!(retain_report(Ok(3u8), |file| {assert_eq!(file,3); Err("short write".to_owned())}, no_read, describe).unwrap_err(), "short write");
+    assert_eq!(retain_report(Err("denied"), no_write, no_read, describe).unwrap_err(), "denied");
+    retain_report(Err("exists"), no_write, || Ok(true), describe).unwrap();
+    assert_eq!(retain_report(Err("exists"), no_write, || Ok(false), describe).unwrap_err(), "E_COLLECTION_INPUT: retained original replaced");
+    assert_eq!(retain_report(Err("exists"), no_write, || Err("unreadable".to_owned()), describe).unwrap_err(), "unreadable");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn collected_test_sources_keep_order_and_stop_before_contradictory_status() {
     use std::collections::BTreeMap;
     let mut tests = BTreeMap::new();

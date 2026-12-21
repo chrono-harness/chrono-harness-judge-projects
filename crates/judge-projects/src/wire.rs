@@ -388,12 +388,41 @@ pub struct Delta {
     pub old_mode: Option<String>,
     pub new_mode: Option<String>,
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields))]
 pub enum Scope {
     Unit { unit: String },
     Collect { manifest: String },
+}
+
+pub(crate) fn collect_manifest(scope:Option<&Scope>) -> (out:Result<&String,&'static str>)
+    ensures match scope {
+        None => out matches Err(e) && e@ == "collection scope missing"@,
+        Some(s) => match *s {
+            Scope::Collect{manifest} => out == Ok::<_,&str>(&manifest),
+            Scope::Unit{..} => out matches Err(e) && e@ == "collection requires collect scope"@,
+        },
+    },
+{
+    match scope {
+        None => Err("collection scope missing"),
+        Some(Scope::Collect{manifest}) => Ok(manifest),
+        Some(Scope::Unit{..}) => Err("collection requires collect scope"),
+    }
+}
+
+pub(crate) fn scope_unit(scope:Option<&Scope>) -> (out:Option<&str>)
+    ensures match scope {
+        Some(s) => match *s {
+            Scope::Unit{unit} => out matches Some(id) && id@ == unit@,
+            Scope::Collect{..} => out.is_none(),
+        },
+        None => out.is_none(),
+    },
+{
+    match scope { Some(Scope::Unit{unit}) => Some(unit.as_str()), _ => None }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]

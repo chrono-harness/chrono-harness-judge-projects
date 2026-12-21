@@ -367,6 +367,8 @@ fn collection_accepts_only_the_jobs_and_originals_bound_by_inputs() {
         ("/originals/0/unit_job/unit", json!("other")),
         ("/originals/0/unit_job/job", json!("unit_other")),
         ("/collection_job", json!("other")),
+        ("/collection_job", json!("")),
+        ("/originals/0/unit_job/job", json!("")),
         ("/originals", json!([original, original])),
     ] {
         let mut changed = receipt.clone();
@@ -495,7 +497,31 @@ fn native_collection_requires_the_prepared_gather_and_exact_manifest() {
             },
         )
     };
-    assert_eq!(run(&gather, true, false).unwrap(), Some(vec![source]));
+    assert_eq!(
+        run(&gather, true, false).unwrap(),
+        Some(vec![source.clone()])
+    );
+    assert_eq!(
+        native_collection_sources(
+            &json!({"preparation":{"result":{"source":"local"}}}),
+            "unused",
+            "unused",
+            |_| panic!("local inputs do not open CI originals")
+        )
+        .unwrap(),
+        None
+    );
+    let mut multiple = gather.clone();
+    multiple["result"]["native_input_sources"] = json!([{"unit":"other"}, source]);
+    assert_eq!(
+        run(&multiple, true, false).unwrap(),
+        Some(vec![json!({"unit":"other"}), source])
+    );
+    multiple["result"]["native_input_sources"] = json!({});
+    assert_eq!(
+        run(&multiple, true, false).unwrap_err(),
+        "E_COLLECTION_INPUT: invalid native unit sources"
+    );
     assert_eq!(
         run(&gather, false, false).unwrap_err(),
         "E_COLLECTION_INPUT: unregistered preparation original"
@@ -553,6 +579,21 @@ fn native_unit_matches_the_report_pair_job_and_platform_from_the_registered_gath
         selection
     );
     assert!(check(&[source.clone(), source.clone()], &report).is_err());
+    assert_eq!(
+        check(&[json!({"unit":"other"}), source.clone()], &report).unwrap(),
+        selection
+    );
+    let mut invalid = report.clone();
+    invalid["request"]["observations"]["preparation"]["result"]["context"]["raw"] = json!([123]);
+    let duplicate = [source.clone(), source.clone()];
+    let bad_context = check(&duplicate, &invalid).unwrap_err();
+    assert!(bad_context.contains("EOF"), "{bad_context}");
+    let mut empty = source.clone();
+    empty["job"] = json!("");
+    assert_eq!(
+        check(&[empty], &invalid).unwrap_err(),
+        "E_COLLECTION_INPUT: native unit source differs"
+    );
     for pointer in [
         "/report/path",
         "/report/sha256",
