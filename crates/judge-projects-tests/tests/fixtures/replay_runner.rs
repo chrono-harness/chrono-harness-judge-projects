@@ -24,7 +24,17 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
     let command = header["args"][0].as_str().unwrap();
     record(command);
     let body: Value = serde_json::from_reader(input).unwrap();
-    let plan = &fixture["plan"];
+    let multi = fixture["beta"].is_object();
+    let beta = multi
+        && (body["identity"] == "p-beta"
+            || body["plan"]["identity"] == "p-beta"
+            || body["unit"] == json!(["test:b"])
+            || body["tool"]["sha256"] == fixture["beta"]["tools"]["builder"]["sha256"]);
+    let plan = if beta {
+        &fixture["beta"]
+    } else {
+        &fixture["plan"]
+    };
     let tool = &plan["tools"]["builder"];
     if command == "impact-summary" {
         assert_eq!(
@@ -36,8 +46,8 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
     } else {
         assert_eq!(
             header,
-            json!({"program":tool["path"],"args":[command],"env":plan["environment"],
-        "timeout_seconds":30,"output_limit_bytes":65536,"expected_sha256":tool["sha256"]})
+            json!({"program":fixture["config"]["runner"]["path"],"args":[command],"env":plan["environment"],
+        "timeout_seconds":30,"output_limit_bytes":65536,"expected_sha256":fixture["image"]})
         );
     }
     let fault = &fixture["fault"];
@@ -45,6 +55,7 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
         "impact-summary" => json!({"reached":["test:a"],"retired_tests":[]}),
         "plan-context-v1" => {
             assert_eq!(body["effective_inputs"],json!({"fixed":1}));
+            assert_eq!(body["templates"],json!({}));
             assert_eq!(body["request"]["request_id"],"request");
             json!({"request_id":"request","binding":plan["binding"]})
         }
@@ -55,32 +66,38 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
             } else {
                 json!([0, 1])
             };
-            json!({"plan":"p","dispatch":{"max_running":plan["scheduling"]["max_running"].as_u64().unwrap_or(1),"order":order}})
+            json!({"plan":plan["identity"],"dispatch":{"max_running":plan["scheduling"]["max_running"].as_u64().unwrap_or(1),"order":order}})
         }
         "check-operation-receipt-v1" => {
             let name = &body["operation"]["method"]["operation"];
-            assert_eq!(body["plan"], "p");
+            assert_eq!(body["plan"],plan["identity"]);
             assert_eq!(body["receipt"]["operation"], *name);
-            assert_eq!(body["receipt"]["process"], fixture["process"]);
+            let expected = if name=="build" && fixture["compiler"].is_object(){&fixture["compiler"]}else{&fixture["process"]};
+            assert_eq!(&body["receipt"]["process"],expected);
+            if name=="build" && fixture["compiler"].is_object(){
+                assert_eq!(body["receipt"]["compiler_artifact"],fixture["observation"]["artifact"]);
+                assert_eq!(body["receipt"]["compiler_dependency"],fixture["observation"]["dependency"]);
+            }
             assert_eq!(&body["tool"], tool);
             fs::write(
-                format!("{}.receipt", name.as_str().unwrap()),
+                format!("{}{}.receipt",if plan["identity"]=="p-beta" {"beta-"}else{""}, name.as_str().unwrap()),
                 body["receipt"].to_string(),
             )
             .unwrap();
             if fault == "receipt" {
                 json!({"plan":"other","operation":name,"error":"secondary"})
             } else {
-                json!({"plan":"p","operation":name,"error":null})
+                json!({"plan":plan["identity"],"operation":name,"error":null})
             }
         }
         "check-plan-v1" => {
-            assert_eq!(&body, plan);
-            json!({"plan":"p"})
+            let current=if body["identity"]=="global"{&fixture["global"]}else{plan};
+            assert_eq!(&body,current);
+            json!({"plan":current["identity"]})
         }
         "unit-declarations-v1" => {
-            assert_eq!(body["unit"], json!(["test:a"]));
-            assert_eq!(body["global"], body["unit"]);
+            assert_eq!(body["unit"], if beta {json!(["test:b"])}else{json!(["test:a"])});
+            assert_eq!(body["global"], if multi {json!(["test:a","test:b"])}else{json!(["test:a"])});
             json!({"request_id":"request","binding":plan["binding"],"selected":plan["selected"],
                 "operations":plan["operations"],"global_graph":["build","check"]})
         }
@@ -92,9 +109,9 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
         "check-plan-receipts-v1" => {
             assert_eq!(&body["plan"], plan);
             for name in ["build", "check"] {
-                assert_eq!(body["receipts"][name], read(&format!("{name}.receipt")));
+                assert_eq!(body["receipts"][name], read(&format!("{}{name}.receipt",if beta {"beta-"}else{""})));
             }
-            json!({"plan":"p","operations":{"build":null,"check":null}})
+            json!({"plan":plan["identity"],"operations":{"build":null,"check":null}})
         }
         _ => panic!("unexpected route {command}"),
     }
@@ -116,7 +133,7 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
     match op {
         "begin-directory" => {
             assert_eq!(q["producer"], "check-original");
-            assert_eq!(q["intent"]["plan"], "p");
+            assert_eq!(q["intent"]["plan"], f["plan"]["identity"]);
             assert_eq!(q["intent"]["state"], "unknown");
             Value::Null
         }
@@ -131,6 +148,13 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
         "execute-retained" => {
             let tool = &f["plan"]["tools"]["builder"];
             assert_eq!(q["expected_sha256"], tool["sha256"]);
+            if f["compiler"].is_object() && path == "run.operation-0" {
+                assert_eq!(
+                    q["command"]["args"],
+                    f["plan"]["operations"][0]["method"]["argv"]
+                );
+                return f["compiler"].clone();
+            }
             assert_eq!(
                 q["command"],
                 json!({"program":tool["path"],"args":["verify"],
@@ -139,19 +163,35 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
             f["process"].clone()
         }
         "directory-evidence" => {
-            assert_eq!(q["process"], f["process"]);
+            let process = if f["compiler"].is_object() && path == "run.operation-0" {
+                &f["compiler"]
+            } else {
+                &f["process"]
+            };
+            assert_eq!(&q["process"], process);
             let p = &q["process"];
             json!({"record":{"stdout_original":{"sha256":p["stdout_sha256"]},
                 "stderr_original":{"sha256":p["stderr_sha256"]}},
-                "stdout_length":2,"stderr_length":u64::from(f["fault"]=="stream")})
+                "stdout_length":p["stdout_bytes"].as_array().unwrap().len(),
+                "stderr_length":p["stderr_bytes"].as_array().unwrap().len()+usize::from(f["fault"]=="stream")})
         }
         "process-completion" => {
             assert_eq!(q["owned_work_joined"], true);
-            assert_eq!(q["exit_code"], f["process"]["exit_code"]);
+            assert!(
+                q["exit_code"] == f["process"]["exit_code"]
+                    || q["exit_code"] == f["compiler"]["exit_code"]
+            );
             json!(true)
         }
         "compact-process" => q["process"].clone(),
+        "check-artifact-path" => {
+            assert_eq!(path, "run/build.dylib");
+            Value::Null
+        }
         "finish-directory" => {
+            if f["compiler"].is_object() {
+                record(path.as_str().unwrap());
+            }
             if path == "run" {
                 fs::write("finish", q.to_string()).unwrap();
             }
@@ -165,7 +205,23 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
             } else {
                 assert!(q["artifacts"].is_object());
             }
+            if f["beta"].is_object() && name.starts_with(".chrono-harness/state/import-") {
+                return json!(fs::read_to_string(name).unwrap());
+            }
             json!(f["files"][name].as_str().unwrap())
+        }
+        "check-preparation" => {
+            assert_eq!(q["binding"]["result"]["source"], "ci");
+            Value::Null
+        }
+        "checked-path" => {
+            let name = path.as_str().unwrap();
+            assert!(name.starts_with(".chrono-harness/state/import-") && !name.contains(".."));
+            json!(env::current_dir().unwrap().join(name))
+        }
+        "restage-map" => {
+            assert_eq!(q["directory"], ".chrono-harness/state/imported/");
+            q["artifacts"].clone()
         }
         "resolve-original" => q["original"]["path"].clone(),
         "resolve-map" | "transport-map" => q["artifacts"].clone(),
@@ -187,12 +243,32 @@ fn evidence(op: &str, q: &Value, f: &Value) -> Result<Value, String> {
                 return Err(format!("corrupt retained process: {name}"));
             }
             let mut row = q["record"].clone();
-            row["process"] = f["process"].clone();
+            row["process"] = if row["plan"] == "p-beta" {
+                f["beta_process"].clone()
+            } else {
+                f["process"].clone()
+            };
             row
         }
         "validate-request" => {
             assert_eq!(q["request"]["request_id"], "request");
             Value::Null
+        }
+        "collection-paths" => {
+            assert_eq!(
+                q,
+                &json!({"operation":"collection-paths","manifest":"manifest","report":"full.json",
+                "units":["unit.json","beta.json"]})
+            );
+            Value::Null
+        }
+        "required-units" | "unit-tests" if f["beta"].is_object() => {
+            assert_eq!(q["selected"], json!(["test:a", "test:b"]));
+            if op == "required-units" {
+                json!(["alpha", "beta"])
+            } else {
+                q["units"][q["unit"].as_str().unwrap()]["tests"].clone()
+            }
         }
         "required-units" | "unit-tests" => {
             assert_eq!(q["selected"], json!(["test:a"]));
@@ -222,7 +298,10 @@ fn evidence(op: &str, q: &Value, f: &Value) -> Result<Value, String> {
         }
         "artifact-directories" => json!([]),
         "check-process" => {
-            assert_eq!(q["process"], f["process"]);
+            assert!(
+                q["process"] == f["process"]
+                    || f["beta_process"].is_object() && q["process"] == f["beta_process"]
+            );
             if f["fault"] == "invalid process" {
                 return Err("invalid process".into());
             }
@@ -279,11 +358,39 @@ fn main() {
             println!("{}", f["config"]);
             return;
         }
+        "compiler-output-v1" => {
+            let q: Value = serde_json::from_reader(input).unwrap();
+            let method = &f["plan"]["operations"][0]["method"];
+            assert_eq!(q["argv"], method["argv"]);
+            match q["operation"].as_str().unwrap() {
+                "canonical" => {
+                    if f["fault"] == "canonical" {
+                        eprintln!("invalid compiler command");
+                        process::exit(2);
+                    }
+                    println!("true");
+                }
+                "observe" => {
+                    assert_eq!(
+                        q,
+                        json!({"operation":"observe","argv":method["argv"],"contract":method["output_contract"],
+                        "limit":2048,"exit":0,"process_failed":false})
+                    );
+                    println!("{}", f["observation"]);
+                }
+                _ => panic!("{q}"),
+            }
+            return;
+        }
         "installed-query-v1" => {
             let q: Value = serde_json::from_reader(input).unwrap();
             assert_eq!(q["root"], f["plan"]["root"]);
             assert_eq!(q["environment"], "inherited");
-            assert_eq!(q["program"], *program);
+            if q["operation"] == "native-impact-v1" {
+                assert_eq!(q["program"], f["entry"]);
+            } else {
+                assert_eq!(q["program"], *program);
+            }
             let op = q["operation"].as_str().unwrap();
             record(op);
             if op == "check-project-registry-v1" {
@@ -300,6 +407,50 @@ fn main() {
                         json!([{"config":"base"},{"config":"candidate"}])
                     );
                     f["view"].clone()
+                }
+                "native-unit-view-v1" => {
+                    let input = &q["input"];
+                    let unit = input["request"]["scope"]["unit"].as_str().unwrap();
+                    let platform = &f["platforms"][unit];
+                    assert_eq!(input["projection"], "projects");
+                    assert_eq!(input["source_selection"], json!({"platform":platform}));
+                    assert_eq!(input["source_binding"], json!({"job":unit}));
+                    assert_eq!(input["supplied_view"], json!({"source":"unit"}));
+                    assert_eq!(input["effective_inputs"], json!({"platform":platform}));
+                    assert!(input["artifacts"]["snapshot"].is_object());
+                    if f["live"] == true {
+                        assert_eq!(input["transport"]["directory"], unit);
+                    } else {
+                        assert!(input["transport"].is_null());
+                    }
+                    let mut response = json!({"request_id":"request","commits":["b","c"],
+                        "impact_views":{"unit":unit},"view":f["view"],"effective_inputs":{"platform":platform}});
+                    match f["fault"].as_str() {
+                        Some("helper") => {
+                            response["view"]["projects"]["projects"][1]["assertion_helpers"]["test:a"] =
+                                json!(["build"])
+                        }
+                        Some("range") => response["commits"] = json!(["b", "d"]),
+                        Some("inputs") => response["effective_inputs"] = json!({}),
+                        Some("views") => response["impact_views"] = Value::Null,
+                        _ => {}
+                    }
+                    response
+                }
+                "native-impact-v1" => {
+                    let input = &q["input"];
+                    assert_eq!(input["native_request_id"], "request");
+                    assert_eq!(input["request"]["scope"]["kind"], "collect");
+                    let view = &input["registration"];
+                    assert_eq!(view["commits"], json!(["b", "c"]));
+                    assert_eq!(view["request_id"], "request");
+                    let unit = view["impact_views"]["unit"].as_str().unwrap();
+                    record(unit);
+                    if f["fault"] == "impact" {
+                        json!({"impact":[]})
+                    } else {
+                        json!({"impact":{"retired_tests":[],"unit":unit}})
+                    }
                 }
                 "project-evidence-v1" => {
                     assert_eq!(q["input"]["view"], f["view"]["view"]);
@@ -324,6 +475,15 @@ fn main() {
         record(op);
         expanded |= op == "expand-record";
         let result = match capability.as_str() {
+            "retained-artifacts-v1" if op == "dispose-compiler-originals" => {
+                assert_eq!(q, f["dispose"]);
+                assert!(fs::exists("run.operation-1-result.json").unwrap());
+                if f["fault"] == "dispose" {
+                    Err("release rejected".to_string())
+                } else {
+                    Ok(Value::Null)
+                }
+            }
             "retained-artifacts-v1" => Ok(retained(op, &q, &f)),
             "judge-evidence-v1" => evidence(op, &q, &f),
             "git-facts-v1" => Ok(match op {

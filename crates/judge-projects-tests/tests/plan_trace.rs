@@ -1,3 +1,6 @@
+#![allow(unexpected_cfgs)]
+#![cfg(not(verus_keep_ghost))]
+
 use chrono_judge_projects::plan_trace::PlanTrace;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier, Mutex};
@@ -22,7 +25,13 @@ fn interleaved_workers_emit_their_own_operation_and_the_same_plan_parent() {
                 scope.spawn(move || {
                     tracing::dispatcher::with_default(dispatch, || {
                         let _plan = parent.enter();
-                        let operation = tracing::info_span!("worker", operation = name);
+                        let operation = tracing::info_span!(
+                            "worker",
+                            operation = name,
+                            result = tracing::field::Empty
+                        );
+                        operation.follows_from(parent.id());
+                        operation.record("result", name);
                         let _scope = operation.enter();
                         ready.wait();
                         tracing::info!(finished = name);
@@ -33,6 +42,8 @@ fn interleaved_workers_emit_their_own_operation_and_the_same_plan_parent() {
     });
     let mut spans = BTreeMap::new();
     let mut observed = Vec::new();
+    let mut updates = Vec::new();
+    let mut causes = Vec::new();
     for frame in recorded.lock().unwrap().iter() {
         match frame {
             TracingEvent::NewSpan {
@@ -50,9 +61,27 @@ fn interleaved_workers_emit_their_own_operation_and_the_same_plan_parent() {
                 assert_eq!(spans[&plan.unwrap()].1["identity"]["string"], "fixed");
                 observed.push(finished["finished"]["string"].as_str().unwrap().to_owned());
             }
+            TracingEvent::ValuesRecorded { id, values } => {
+                let value = serde_json::to_value(values).unwrap();
+                assert_eq!(value["result"], spans[id].1["operation"]);
+                updates.push(*id);
+            }
+            TracingEvent::FollowsFrom { id, follows_from } => {
+                assert_eq!(spans[id].0, Some(*follows_from));
+                causes.push(*id);
+            }
             _ => {}
         }
     }
+    let workers: Vec<_> = spans
+        .iter()
+        .filter_map(|(id, (p, _))| p.map(|_| *id))
+        .collect();
+    updates.sort();
+    causes.sort();
+    assert_eq!(workers.len(), 2);
+    assert_eq!(updates, workers);
+    assert_eq!(causes, workers);
     observed.sort();
     assert_eq!(observed, ["first", "second"]);
 }
