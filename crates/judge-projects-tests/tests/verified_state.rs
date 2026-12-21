@@ -408,6 +408,11 @@ fn collector_binds_manifest_header_pins_sources_and_unit_plan(valid: &str, other
     let missing = tool_input(true, None, valid);
     let absent = tool_input(false, Some(valid), valid);
     assert(observed && !changed && !missing && !absent);
+    let launcher = launcher_input(true,valid,Some(valid),Some("present"));
+    let duplicate = launcher_input(false,valid,Some(valid),Some("present"));
+    let other_member = launcher_input(true,valid,Some(other),Some("present"));
+    let no_presence = launcher_input(true,valid,Some(valid),None);
+    assert(launcher && !duplicate && !other_member && !no_presence);
     let system = admit_collected_tool(None,None,true);
     let retained_mismatch = admit_collected_tool(Some(false),Some(true),true);
     let candidate_mismatch = admit_collected_tool(None,Some(false),true);

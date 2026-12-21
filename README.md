@@ -55,6 +55,8 @@ Check two complete unit declarations. The report’s first request must match th
 
 Aggregation checks tools against each unit’s original plan. For `version_requirements`, send Routes’ `retained-tool-v1` all original requirements and operations actually using that tool in the unit. If only `verify` needs Python 3.11 for `tomllib`, a separate `build` unit remains unaffected. Replay uses original platform version receipts, environment and digests.
 
+With a v5 tool declared at `.chrono-harness/bin/<name>`, a direct input for the entry takes precedence. Otherwise collection and reverification can use one `relative_to_tool` member for the selected tool ID. Its location must be exactly `<name>`. Match the original entry path, the effective member location and presence, and the digest observed by the unit.
+
 ## Host interfaces
 
 - **Filemap** supplies affected nodes and retired tests through `impact-summary` under registered timeouts, output limits and environment. Install the pinned `chrono-judge-filemap` on PATH. The production manifest has no direct Filemap Git dependency.
