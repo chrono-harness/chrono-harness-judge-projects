@@ -61,7 +61,12 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
             let name = &body["operation"]["method"]["operation"];
             assert_eq!(body["plan"], "p");
             assert_eq!(body["receipt"]["operation"], *name);
-            assert_eq!(body["receipt"]["process"], fixture["process"]);
+            let expected = if name=="build" && fixture["compiler"].is_object(){&fixture["compiler"]}else{&fixture["process"]};
+            assert_eq!(&body["receipt"]["process"],expected);
+            if name=="build" && fixture["compiler"].is_object(){
+                assert_eq!(body["receipt"]["compiler_artifact"],fixture["observation"]["artifact"]);
+                assert_eq!(body["receipt"]["compiler_dependency"],fixture["observation"]["dependency"]);
+            }
             assert_eq!(&body["tool"], tool);
             fs::write(
                 format!("{}.receipt", name.as_str().unwrap()),
@@ -131,6 +136,13 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
         "execute-retained" => {
             let tool = &f["plan"]["tools"]["builder"];
             assert_eq!(q["expected_sha256"], tool["sha256"]);
+            if f["compiler"].is_object() && path == "run.operation-0" {
+                assert_eq!(
+                    q["command"]["args"],
+                    f["plan"]["operations"][0]["method"]["argv"]
+                );
+                return f["compiler"].clone();
+            }
             assert_eq!(
                 q["command"],
                 json!({"program":tool["path"],"args":["verify"],
@@ -139,7 +151,12 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
             f["process"].clone()
         }
         "directory-evidence" => {
-            assert_eq!(q["process"], f["process"]);
+            let process = if f["compiler"].is_object() && path == "run.operation-0" {
+                &f["compiler"]
+            } else {
+                &f["process"]
+            };
+            assert_eq!(&q["process"], process);
             let p = &q["process"];
             json!({"record":{"stdout_original":{"sha256":p["stdout_sha256"]},
                 "stderr_original":{"sha256":p["stderr_sha256"]}},
@@ -147,11 +164,21 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
         }
         "process-completion" => {
             assert_eq!(q["owned_work_joined"], true);
-            assert_eq!(q["exit_code"], f["process"]["exit_code"]);
+            assert!(
+                q["exit_code"] == f["process"]["exit_code"]
+                    || q["exit_code"] == f["compiler"]["exit_code"]
+            );
             json!(true)
         }
         "compact-process" => q["process"].clone(),
+        "check-artifact-path" => {
+            assert_eq!(path, "run/build.dylib");
+            Value::Null
+        }
         "finish-directory" => {
+            if f["compiler"].is_object() {
+                record(path.as_str().unwrap());
+            }
             if path == "run" {
                 fs::write("finish", q.to_string()).unwrap();
             }
@@ -279,6 +306,30 @@ fn main() {
             println!("{}", f["config"]);
             return;
         }
+        "compiler-output-v1" => {
+            let q: Value = serde_json::from_reader(input).unwrap();
+            let method = &f["plan"]["operations"][0]["method"];
+            assert_eq!(q["argv"], method["argv"]);
+            match q["operation"].as_str().unwrap() {
+                "canonical" => {
+                    if f["fault"] == "canonical" {
+                        eprintln!("invalid compiler command");
+                        process::exit(2);
+                    }
+                    println!("true");
+                }
+                "observe" => {
+                    assert_eq!(
+                        q,
+                        json!({"operation":"observe","argv":method["argv"],"contract":method["output_contract"],
+                        "limit":2048,"exit":0,"process_failed":false})
+                    );
+                    println!("{}", f["observation"]);
+                }
+                _ => panic!("{q}"),
+            }
+            return;
+        }
         "installed-query-v1" => {
             let q: Value = serde_json::from_reader(input).unwrap();
             assert_eq!(q["root"], f["plan"]["root"]);
@@ -324,6 +375,15 @@ fn main() {
         record(op);
         expanded |= op == "expand-record";
         let result = match capability.as_str() {
+            "retained-artifacts-v1" if op == "dispose-compiler-originals" => {
+                assert_eq!(q, f["dispose"]);
+                assert!(fs::exists("run.operation-1-result.json").unwrap());
+                if f["fault"] == "dispose" {
+                    Err("release rejected".to_string())
+                } else {
+                    Ok(Value::Null)
+                }
+            }
             "retained-artifacts-v1" => Ok(retained(op, &q, &f)),
             "judge-evidence-v1" => evidence(op, &q, &f),
             "git-facts-v1" => Ok(match op {

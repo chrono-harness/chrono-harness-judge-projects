@@ -81,7 +81,7 @@ impl Host {
             "sha256":process["sha256"],"timeout_seconds":30,"output_limit_bytes":65536}})
     }
 
-    fn run(&self, args: &[&str], input: &Value, exit: i32, diagnostic: &str) -> Value {
+    fn invoke(&self, args: &[&str], input: &Value, stderr: Stdio) -> std::process::Output {
         fs::write(self.root.join("scenario.json"), self.fixture.to_string()).unwrap();
         fs::write(self.root.join("calls"), "").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_projects-under-test"))
@@ -94,7 +94,7 @@ impl Host {
             .env("LANG", "en")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         child
@@ -103,7 +103,11 @@ impl Host {
             .unwrap()
             .write_all(input.to_string().as_bytes())
             .unwrap();
-        let out = child.wait_with_output().unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn run(&self, args: &[&str], input: &Value, exit: i32, diagnostic: &str) -> Value {
+        let out = self.invoke(args, input, Stdio::piped());
         assert_eq!(
             String::from_utf8(out.stderr).unwrap(),
             diagnostic,
@@ -561,4 +565,182 @@ fn live_judge_orders_git_facts_and_checks_both_snapshots_around_conflicting_work
             assert!(first_finish < second_begin, "{calls}");
         }
     }
+}
+
+fn compiler_host(fault: &str) -> Host {
+    let mut host = Host::new();
+    let f = &mut host.fixture;
+    f["fault"] = json!(fault);
+    let output = if matches!(fault, "canonical" | "owner") {
+        "run/other.dylib"
+    } else {
+        "run/build.dylib"
+    };
+    let argv = json!([
+        "--crate-type=cdylib",
+        "--edition=2024",
+        "--no-cheating",
+        "--no-external-by-default",
+        "--compile",
+        "--emit",
+        "dep-info,link",
+        "--crate-name",
+        "sample",
+        "-o",
+        output,
+        "src/lib.rs"
+    ]);
+    let mut process = f["process"].clone();
+    process["argv"] = argv.clone();
+    process["argv"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, f["process"]["executable"].clone());
+    f["compiler"] = process;
+    let method = &mut f["plan"]["operations"][0]["method"];
+    method["argv"] = argv;
+    method["output_contract"] = json!({"version":"v","commit":"rev"});
+    let lib = b"library";
+    let dependency = b"build: src/lib.rs\n";
+    let observed = if fault == "foreign" {
+        "run/foreign.dylib"
+    } else {
+        output
+    };
+    f["observation"] = json!({"dependency":{"Ok":dependency.as_slice()},
+        "artifact":{"Ok":{"path":observed.as_bytes(),"length":lib.len(),"sha256":sha256(lib).as_bytes()}}});
+    f["dispose"] = json!({"operation":"dispose-compiler-originals","path":"run.operation-0",
+        "library_sha256":sha256(lib),"library_length":lib.len(),
+        "dependency_sha256":sha256(dependency),"dependency_length":dependency.len()});
+    if fault == "consumer" {
+        f["process"]["exit_code"] = json!(9);
+    }
+    host
+}
+
+#[test]
+fn compiler_lease_outlives_consumers_and_disposes_only_the_owned_pair() {
+    for fault in ["ok", "consumer", "foreign", "dispose"] {
+        let host = compiler_host(fault);
+        if fault == "dispose" {
+            host.run(&["execute-plan-v1"], &host.query(), 2, "release rejected\n");
+            assert!(host.calls().ends_with("dispose-compiler-originals\n"));
+            assert!(!host.root.join("run-result.json").exists());
+            assert_eq!(
+                host.original("run.operation-0-result.json")["status"],
+                "passed"
+            );
+            continue;
+        }
+        let results = host.execute();
+        let calls = host.calls();
+        assert_eq!(
+            results["tests"]["test:a"],
+            if fault == "consumer" {
+                "failed"
+            } else {
+                "passed"
+            }
+        );
+        assert!(
+            calls.find("finish-directory\nrun.operation-1\n").unwrap()
+                < calls.find("finish-directory\nrun.operation-0\n").unwrap()
+        );
+        assert_eq!(
+            calls.matches("dispose-compiler-originals\n").count(),
+            usize::from(fault == "ok")
+        );
+        if fault == "ok" {
+            assert!(
+                calls.find("run.operation-1\n").unwrap()
+                    < calls.find("dispose-compiler-originals\n").unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn compiler_canonical_error_precedes_ownership_rejection_and_neither_starts_the_process() {
+    for (fault, error) in [
+        ("canonical", "invalid compiler command"),
+        (
+            "owner",
+            "compiler output in the run directory must belong to this operation",
+        ),
+    ] {
+        let host = compiler_host(fault);
+        let results = host.execute();
+        assert_eq!(results["executed"][0]["error"], error);
+        assert_eq!(results["blocked"][0]["operation"], "check");
+        assert!(!host.calls().contains("check-artifact-path"));
+        assert!(!host.calls().contains("execute-retained"));
+    }
+}
+
+#[test]
+fn cli_diagnostics_bind_frames_to_workers_and_report_failed_writes_separately() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use tracing_tunnel::TracingEvent;
+    let host = Host::new();
+    let mut query = host.query();
+    let command = ["execute-plan-v1"];
+    query["diagnostics"] = json!("invalid");
+    host.run(&command, &query, 2, "E_USAGE: unknown diagnostics level\n");
+    assert!(!host.calls().contains("dispatch-plan-v1"));
+    query["diagnostics"] = json!("info");
+    let out = host.invoke(&command, &query, Stdio::piped());
+    assert!(out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["results"]["tests"]["test:a"], "passed");
+    assert_eq!(reply["diagnostic_error"], Value::Null);
+    let mut sites = BTreeSet::new();
+    let mut spans = BTreeMap::new();
+    let mut finished = Vec::new();
+    let trace = String::from_utf8(out.stderr).unwrap();
+    assert!(trace.ends_with('\n'));
+    for line in trace.lines() {
+        let frame = line.strip_prefix("chrono-trace-v1 ").unwrap();
+        match serde_json::from_str::<TracingEvent>(frame).unwrap() {
+            TracingEvent::NewCallSite { id, .. } => {
+                sites.insert(id);
+            }
+            TracingEvent::NewSpan {
+                id,
+                parent_id,
+                metadata_id,
+                values,
+            } => {
+                assert!(sites.contains(&metadata_id));
+                spans.insert(id, (parent_id, json!(values)));
+            }
+            TracingEvent::NewEvent {
+                metadata_id,
+                parent,
+                values,
+            } => {
+                assert!(sites.contains(&metadata_id));
+                let fields = json!(values);
+                if fields["event_id"]["string"] == "projects.operation_completed" {
+                    let (plan, worker) = &spans[&parent.unwrap()];
+                    assert_eq!(spans[&plan.unwrap()].1["plan"]["string"], "p");
+                    finished.push(worker["operation"]["string"].clone());
+                }
+            }
+            TracingEvent::SpanDropped { id } => {
+                assert!(spans.remove(&id).is_some());
+            }
+            _ => {}
+        }
+    }
+    assert!(spans.is_empty());
+    assert_eq!(finished, vec![json!("build"), json!("check")]);
+    let other = Host::new();
+    let mut query = other.query();
+    query["diagnostics"] = json!("info");
+    let readonly = fs::File::open(other.root.join("platform.json")).unwrap();
+    let out = other.invoke(&command, &query, Stdio::from(readonly));
+    assert!(out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["results"]["tests"]["test:a"], "passed");
+    assert!(!reply["diagnostic_error"].as_str().unwrap().is_empty());
 }
