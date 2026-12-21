@@ -52,6 +52,8 @@ jq '{registry: ., owners: ["project:judge-projects"]}' .chrono-harness/projects.
 
 原生汇总按单元原始计划核对工具。声明 `version_requirements` 时，Projects 将该工具的全部原始要求和单元里实际使用它的操作交给 Routes 的 `retained-tool-v1`。例如只有 `verify` 需要 Python 3.11 的 `tomllib` 时，独立的 `build` 单元不受该要求影响。回放沿用原平台的版本回执、环境和摘要。
 
+v5 工具登记在 `.chrono-harness/bin/<name>` 时，入口的直接输入声明优先。没有直接声明时，汇总和复验可使用所选工具 ID 下唯一的 `relative_to_tool` 启动器成员。其位置必须恰为 `<name>`。核对原入口路径、有效成员位置、存在状态和单元实测摘要。
+
 ## 宿主接口
 
 项目判官从 FILEMAP 的公开命令读取受影响节点和已退役测试，生产 manifest 已移除 FILEMAP 的直接 Git 依赖。 运行时在宿主 PATH 中安装本仓 mise 清单固定的 chrono-judge-filemap。判官按已登记的超时、输出上限和环境调用 `impact-summary`。

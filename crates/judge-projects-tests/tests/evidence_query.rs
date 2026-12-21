@@ -123,6 +123,86 @@ fn incomplete_collection_query_is_rejected_before_reading_the_checkout() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn collection_binds_the_registered_launcher_to_its_original() {
+    use chrono_judge_projects::{retained_tool_input, validate_collected_tool_origin};
+    use std::path::Path;
+
+    let root = Path::new("/original");
+    let program = ".chrono-harness/bin/cc";
+    let path = root.join(program);
+    let digest = "a".repeat(64);
+    let config = json!({"schema_version":5, "tools":[{"id":"compiler","program":program}],
+        "environment":{"inputs":[{"id":"launcher","location":"cc","relative_to_tool":"compiler","presence":"present"}]}});
+    let effective = json!({"endpoints":{"candidate":{"files":{
+        "launcher":{"presence":"present","location":"cc","sha256":digest,"length":123}
+    }}}});
+    let check =
+        |cfg: &serde_json::Value, observed: &serde_json::Value, program: &str, path: &Path| {
+            let retained =
+                retained_tool_input(root, "compiler", program, path, &digest, cfg, observed);
+            validate_collected_tool_origin(root, program, path, retained, |_| Ok(false))
+        };
+    check(&config, &effective, program, &path).unwrap();
+    assert!(check(&config, &effective, program, &root.join("cc")).is_err());
+    for other in [
+        "bin/cc",
+        ".chrono-harness/bin/sub/cc",
+        ".chrono-harness/bin/compiler",
+    ] {
+        assert!(check(&config, &effective, other, &root.join(other)).is_err());
+    }
+    let mut old = config.clone();
+    old["schema_version"] = json!(4);
+    assert!(check(&old, &effective, program, &path).is_err());
+    for (key, value) in [
+        ("relative_to_tool", json!("other")),
+        ("location", json!("lib/cc")),
+        ("presence", json!("absent")),
+        ("sha256", json!(null)),
+        ("length", json!(123)),
+    ] {
+        let mut bad = config.clone();
+        bad["environment"]["inputs"][0][key] = value;
+        assert!(check(&bad, &effective, program, &path).is_err(), "{key}");
+    }
+    let mut ordinary = config.clone();
+    ordinary["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("relative_to_tool");
+    assert!(check(&ordinary, &effective, program, &path).is_err());
+    for (key, value) in [
+        ("presence", json!("absent")),
+        ("location", json!("other")),
+        ("sha256", json!("b".repeat(64))),
+    ] {
+        let mut bad = effective.clone();
+        bad["endpoints"]["candidate"]["files"]["launcher"][key] = value;
+        assert!(check(&config, &bad, program, &path).is_err(), "{key}");
+    }
+    assert!(check(&config, &json!({}), program, &path).is_err());
+
+    let mut both = config.clone();
+    let mut duplicate = config["environment"]["inputs"][0].clone();
+    duplicate["id"] = json!("second");
+    both["environment"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    assert!(check(&both, &effective, program, &path).is_err());
+    both["environment"]["inputs"][1] =
+        json!({"id":"entry","location":program,"presence":"present"});
+    assert!(check(&both, &effective, program, &path).is_err());
+    let mut files = effective.clone();
+    files["endpoints"]["candidate"]["files"]["entry"] =
+        json!({"presence":"present","location":program,"sha256":digest,"length":123});
+    check(&both, &files, program, &path).unwrap();
+    files["endpoints"]["candidate"]["files"]["entry"]["sha256"] = json!("c".repeat(64));
+    assert!(check(&both, &files, program, &path).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn collected_tool_origins_preserve_managed_inputs_and_accept_system_commands() {
     use chrono_judge_projects::validate_collected_tool_origin;
     use std::path::Path;

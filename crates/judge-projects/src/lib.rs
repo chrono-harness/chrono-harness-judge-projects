@@ -291,6 +291,14 @@ pub(crate) fn tool_input(present: bool, observed: Option<&str>, digest: &str) ->
     present && has_text(observed, digest)
 }
 
+pub(crate) fn launcher_input(unique: bool, member: &str, location: Option<&str>,
+    presence: Option<&str>) -> (valid: bool)
+    ensures valid == (unique && field_text(location) == Some(member@)
+        && field_text(presence) == Some("present"@)),
+{
+    unique && has_text(location, member) && has_text(presence, "present")
+}
+
 /// Only a tool outside the candidate and without a retained declaration can be a system command.
 pub(crate) fn admit_collected_tool(retained: Option<bool>, candidate: Option<bool>, system: bool) -> (admitted: bool)
     ensures admitted == match retained {
@@ -2079,7 +2087,7 @@ fn validate_original_entry(
     .map_err(String::from)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d128d66d6df5c8c206de3a6953184544b385208e22b25f0384f4fd169b82d0b7 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
+// verus-boundary cca56773db176db7946f0f419ff278d15a4d27125a67edb3057c558b2f8c2200 Read the declared tool rows and Routes receipts in try_steps order, binding bytes via tool_input and check_origin.
 fn validate_declared_tools(
     originals: &mut runtime_session::Session,
     plan: &Execution,
@@ -2097,44 +2105,116 @@ fn validate_declared_tools(
         "E_COLLECTION_INPUT: original tool set",
     )?;
     let entries: Vec<_> = plan.tools.iter().collect();
-    try_steps(originals,entries.len(),|originals,k| -> Result<_,String> {
-        let (id,tool) = entries[k];
-        let d = pair_checks::registered_row(
-            r.config()["tools"].as_array().unwrap(),
-            &["id"],
-            &[id],
-            true,
-        )
-        .ok_or("E_COLLECTION_INPUT: tool declaration")?;
-        let program = d["program"].as_str().ok_or("tool program")?;
-        let argv: Vec<String> =
-            serde_json::from_value(d["version_argv"].clone()).map_err(|e| e.to_string())?;
-        let mut query = json!({"tool":tool,"program":program,"version_argv":argv,
+    try_steps(
+        originals,
+        entries.len(),
+        |originals, k| -> Result<_, String> {
+            let (id, tool) = entries[k];
+            let d = pair_checks::registered_row(
+                r.config()["tools"].as_array().unwrap(),
+                &["id"],
+                &[id],
+                true,
+            )
+            .ok_or("E_COLLECTION_INPUT: tool declaration")?;
+            let program = d["program"].as_str().ok_or("tool program")?;
+            let argv: Vec<String> =
+                serde_json::from_value(d["version_argv"].clone()).map_err(|e| e.to_string())?;
+            let mut query = json!({"tool":tool,"program":program,"version_argv":argv,
             "environment":plan.environment,"root":plan.root});
-        evidence_query::bind_tool_consumers(&mut query, d, &plan.operations);
-        let checked = routes.query("retained-tool-v1", &query)?;
-        require_all(&[has_text(checked["sha256"].as_str(), &tool.sha256)],"E_TOOL_BINDING: retained routes tool identity differs")?;
-        let inputs = r.config()["environment"]["inputs"].as_array().unwrap();
-        let retained = first_match(inputs, |i| plan.root.join(i["location"].as_str().unwrap()) == tool.path)
-            .map(|index| {
-                let i = &inputs[index];
-                tool_input(
-                    i["presence"] == "present" && i.get("sha256").is_none() && i.get("length").is_none(),
-                    effective["endpoints"]["candidate"]["files"][i["id"].as_str().unwrap()]["sha256"].as_str(),
-                    &tool.sha256,
+            evidence_query::bind_tool_consumers(&mut query, d, &plan.operations);
+            let checked = routes.query("retained-tool-v1", &query)?;
+            require_all(
+                &[has_text(checked["sha256"].as_str(), &tool.sha256)],
+                "E_TOOL_BINDING: retained routes tool identity differs",
+            )?;
+            let retained = retained_tool_input(
+                &plan.root,
+                id,
+                program,
+                &tool.path,
+                &tool.sha256,
+                r.config(),
+                effective,
+            );
+            validate_collected_tool_origin(&plan.root, program, &tool.path, retained, |relative| {
+                let files = r.filemap["files"].as_array().unwrap();
+                branch(
+                    first_match(files, |file| file["path"] == relative).is_some(),
+                    || {
+                        let current: std::path::PathBuf =
+                            originals.call(json!({"operation":"checked-path","path":relative}))?;
+                        require_all(
+                            &[wire::sha256(&fs::read(current).map_err(|e| e.to_string())?)
+                                == tool.sha256],
+                            "E_COLLECTION_INPUT: candidate tool bytes differ",
+                        )?;
+                        Ok(true)
+                    },
+                    || Ok(false),
                 )
-            });
-        validate_collected_tool_origin(&plan.root, program, &tool.path, retained, |relative| {
-            let files = r.filemap["files"].as_array().unwrap();
-            branch(first_match(files, |file| file["path"] == relative).is_some(),|| {
-                let current: std::path::PathBuf = originals.call(json!({"operation":"checked-path","path":relative}))?;
-                require_all(&[wire::sha256(&fs::read(current).map_err(|e| e.to_string())?) == tool.sha256],
-                    "E_COLLECTION_INPUT: candidate tool bytes differ")?;
-                Ok(true)
-            },|| Ok(false))
-        }).map_err(|error| format!("{error}: {id}"))?;
-        Ok(originals)
-    }).map(|_| ())
+            })
+            .map_err(|error| format!("{error}: {id}"))?;
+            Ok(originals)
+        },
+    )
+    .map(|_| ())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary dda6748bec62fd62c8624ca89a300d165016953990fdfc7eb08562b333ecf7ca Supply the registered program, original path and candidate JSON to first_match, launcher_input and tool_input.
+pub fn retained_tool_input(
+    root: &Path,
+    id: &str,
+    program: &str,
+    path: &Path,
+    digest: &str,
+    config: &Value,
+    effective: &Value,
+) -> Option<bool> {
+    let inputs = config["environment"]["inputs"].as_array()?;
+    let direct = |i: &Value| {
+        i.get("relative_to_tool").is_none()
+            && i["location"].as_str().is_some_and(|p| root.join(p) == path)
+    };
+    // A registered entry takes precedence even if its original is missing or stale.
+    let (index, launcher) = if let Some(index) = first_match(inputs, direct) {
+        if first_match(&inputs[index + 1..], direct).is_some() {
+            return Some(false);
+        }
+        (index, None)
+    } else {
+        let name = program.strip_prefix(".chrono-harness/bin/")?;
+        if config["schema_version"] != 5
+            || matches!(name, "" | "." | "..")
+            || name.contains('/')
+            || root.join(program).as_os_str() != path.as_os_str()
+        {
+            return None;
+        }
+        let member = |i: &Value| i["relative_to_tool"] == id && i["location"] == name;
+        let index = first_match(inputs, member)?;
+        let unique = first_match(&inputs[index + 1..], member).is_none();
+        (index, Some((name, unique)))
+    };
+    let input = &inputs[index];
+    let observed = &effective["endpoints"]["candidate"]["files"][input["id"].as_str()?];
+    let bound = launcher.is_none_or(|(name, unique)| {
+        launcher_input(
+            unique,
+            name,
+            observed["location"].as_str(),
+            observed["presence"].as_str(),
+        )
+    });
+    Some(tool_input(
+        bound
+            && input["presence"] == "present"
+            && input.get("sha256").is_none()
+            && input.get("length").is_none(),
+        observed["sha256"].as_str(),
+        digest,
+    ))
 }
 
 /// Check the origin of a tool after Routes has validated its original observation.
