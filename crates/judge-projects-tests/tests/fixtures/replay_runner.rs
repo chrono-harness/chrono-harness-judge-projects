@@ -172,7 +172,8 @@ fn retained(op: &str, q: &Value, f: &Value) -> Value {
             let p = &q["process"];
             json!({"record":{"stdout_original":{"sha256":p["stdout_sha256"]},
                 "stderr_original":{"sha256":p["stderr_sha256"]}},
-                "stdout_length":2,"stderr_length":u64::from(f["fault"]=="stream")})
+                "stdout_length":p["stdout_bytes"].as_array().unwrap().len(),
+                "stderr_length":p["stderr_bytes"].as_array().unwrap().len()+usize::from(f["fault"]=="stream")})
         }
         "process-completion" => {
             assert_eq!(q["owned_work_joined"], true);
@@ -425,6 +426,10 @@ fn main() {
                     let mut response = json!({"request_id":"request","commits":["b","c"],
                         "impact_views":{"unit":unit},"view":f["view"],"effective_inputs":{"platform":platform}});
                     match f["fault"].as_str() {
+                        Some("helper") => {
+                            response["view"]["projects"]["projects"][1]["assertion_helpers"]["test:a"] =
+                                json!(["build"])
+                        }
                         Some("range") => response["commits"] = json!(["b", "d"]),
                         Some("inputs") => response["effective_inputs"] = json!({}),
                         Some("views") => response["impact_views"] = Value::Null,

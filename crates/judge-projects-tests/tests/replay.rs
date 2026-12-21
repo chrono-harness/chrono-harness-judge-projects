@@ -785,6 +785,11 @@ impl Host {
             json!({"tests":["test:b"],"report_path":"beta.json"});
         f["view"]["view"]["candidate"]["config"] = f["config"].clone();
         f["view"]["view"]["candidate"]["judges"]["judges"][2]["executable"] = f["entry"].clone();
+        f["view"]["projects"]["projects"] = json!([
+            {"id":"a","language":"rust","test_project":"assertions"},
+            {"id":"assertions","language":"rust","tests_for":"a",
+                "assertion_helpers":{"test:a":["check"],"test:b":["check"]}}
+        ]);
         f["view"]["effective_inputs"] = json!({"Ok":{"fixed":1}});
         fs::create_dir(self.root.join(".chrono-harness/state")).unwrap();
         let mut request = query["request"].clone();
@@ -835,6 +840,10 @@ impl Host {
                 records[4]["response"]["outputs"]["tests"] = second.clone();
                 report["tests"] = second.clone();
             }
+            let helper = &report["tests"]["executed"][1]["receipt"];
+            let assertion = json!({"test":own,"production":"project:a","operation":"check","owner":"project:a",
+                "language":"rust","method":helper["method"],"receipt":helper["digest"]});
+            report["judges"][4]["response"]["outputs"]["assertion_helpers"] = json!([assertion]);
             report["unit_evidence"] = json!({"global_selected":["test:a","test:b"],"own":[own],
                 "assigned_elsewhere":[peer],"required_units":["alpha","beta"],"not_required":[],"acceptance":"contribution-only"});
             let bytes = report.to_string();
@@ -966,6 +975,10 @@ fn native_projection_rejects_stale_or_incomplete_observations_before_retention()
         ("inputs", "original native effective inputs differ"),
         ("views", "native Filemap view missing"),
         ("impact", "native Filemap impact missing"),
+        (
+            "helper",
+            "alpha assertion helper evidence differs from the original receipts",
+        ),
     ] {
         host.fixture["fault"] = json!(fault);
         let result = host.collect(&input);
@@ -978,8 +991,44 @@ fn native_projection_rejects_stale_or_incomplete_observations_before_retention()
         );
         let calls = host.calls();
         assert_eq!(calls.matches("native-unit-view-v1\n").count(), 1);
-        assert_eq!(calls.contains("native-impact-v1\n"), fault == "impact");
+        assert_eq!(
+            calls.contains("native-impact-v1\n"),
+            matches!(fault, "impact" | "helper")
+        );
         assert!(!calls.contains("restage-map"));
         assert!(result["outputs"].get("tests").is_none());
+    }
+}
+
+#[test]
+fn operation_failure_uses_the_first_complete_coverage_diagnostic_and_actual_exit() {
+    for (complete, expected) in [(true, "first"), (false, "fallback")] {
+        let mut host = Host::new();
+        let process = &mut host.fixture["process"];
+        process["exit_code"] = json!(7);
+        process["stderr_complete"] = json!(complete);
+        for (name, text) in [
+            (
+                "stderr",
+                "E_VERUS_COVERAGE: bad\tline\nE_VERUS_COVERAGE: first\r\nE_VERUS_COVERAGE: last\n",
+            ),
+            ("stdout", "E_VERUS_COVERAGE: fallback\n"),
+        ] {
+            process[name] = json!(text);
+            process[format!("{name}_bytes")] = json!(text.as_bytes());
+            process[format!("{name}_sha256")] = json!(sha256(text.as_bytes()));
+        }
+        let result = host.execute();
+        let row = &result["executed"][0];
+        assert_eq!(row["status"], "failed");
+        assert_eq!(
+            row["error"],
+            format!("E_VERUS_COVERAGE: {expected} (operation exit 7)")
+        );
+        assert_eq!(
+            host.original("run.operation-0-result.json")["error"],
+            row["error"]
+        );
+        assert_eq!(result["blocked"][0]["operation"], "check");
     }
 }
