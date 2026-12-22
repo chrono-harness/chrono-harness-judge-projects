@@ -56,11 +56,11 @@ v5 工具登记在 `.chrono-harness/bin/<name>` 时，入口的直接输入声�
 
 ## 宿主接口
 
-项目判官从 FILEMAP 的公开命令读取受影响节点和已退役测试，生产 manifest 已移除 FILEMAP 的直接 Git 依赖。 运行时在宿主 PATH 中安装本仓 mise 清单固定的 chrono-judge-filemap。判官按已登记的超时、输出上限和环境调用 `impact-summary`。
+项目判官从 FILEMAP 的公开命令读取受影响节点和已退役测试，生产 manifest 已移除 FILEMAP 的直接 Git 依赖。运行时在 PATH 中安装宿主选定的 `chrono-judge-filemap`。判官按已登记的超时、输出上限和环境调用 `impact-summary`。
 
 项目执行方通过宿主安装的 `chrono-judge-routes` 校验执行计划、核对原生执行回执，并在收集时重放声明。宿主可在 tools 中显式选择 routes 程序，或在 judges 中登记执行路径及 SHA-256。其余宿主使用有效 PATH 中的安装。业务子进程、并发调度和输出原件由 projects 持有。projects 在原执行目录记录编译器依赖文件和库的身份，发布回执后按本仓生命周期回收原件。单元收集按贡献者的原坐标核对回执，在收集检出调用已安装的判官。
 
-本仓的生产和测试 Cargo 项目独立构建。运行时使用本仓 mise 配置固定的 runner 和判官发行文件。
+本仓的生产和测试 Cargo 项目独立构建。运行时使用宿主选定的 Runner 和判官发行文件。
 
 项目登记通过已安装的 `chrono-judge-registration` 解释。执行和收集从固定端点取得登记，按宿主选择的程序调用 `project-views-v1`。 Projects 从返回的 `projects` 读取根登记和 FILEMAP 片段共同定义的操作、测试和断言。原生单元的 `native-unit-view-v1` 也提供这份登记。执行结束后重查现场输入，收集时从原产物和保留视图核对有效输入。`check-pairs-v1` 从当前宿主的 `.chrono-harness/config.json` 选定登记程序，独立调用时可从 PATH 提供。配对、语言和真实执行证据仍由 projects 判定。安装本仓固定的 registration 发行即可运行这些入口。
 

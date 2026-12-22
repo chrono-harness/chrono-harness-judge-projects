@@ -14,7 +14,11 @@ mise trust
 mise run harness-setup
 ```
 
-Setup uses [pinned versions and platform checksums](../.config/mise/conf.d/chrono-harness.toml) on branches, tags and detached HEAD. The [template answers](template-answers.yml) can select stable, preview or an exact tag per tool in `tool_versions`. To temporarily install the latest previews of selected organization tools, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. You can substitute `stable` or an exact `v` tag. Run normal setup again to restore repository choices.
+Each setup resolves the latest public stable release for each Chrono command in the [installation request](installer/request.json). It verifies the downloads and records the selected versions and platform checksums in `.chrono-harness/state/tool-selection/versions.toml`. The [mise recipe](../.config/mise/conf.d/chrono-harness.toml) supplies defaults before selection and pins the Rust and Verus pair.
+
+The [template answers](template-answers.yml) select `stable`. Keep the rendered request in sync with per-tool `tool_versions` overrides such as `preview` or an exact release tag. For a temporary preview run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. You can substitute `stable` or an exact `v` tag. Run normal setup again to restore repository choices. Branches, tags and detached HEAD follow the same rules.
+
+CI detection, unit execution and aggregation run the [fixed component actions](ci/fixed-components/action.yml) and [CI installer](ci/install.sh). Dependency PRs update those pins independently. [The component list](ci/component.json) binds Projects and Registration to Action outputs. It takes `chrono-ci`, Inputs, Cost, Mixed, Workflow and Verus from mise. Check the executable digests in the unit and collection reports to identify the versions used.
 
 Run setup when starting a task and reread [CLAUDE.md](../CLAUDE.md) or its [AGENTS.md](../AGENTS.md) alias after a successful refresh. An unavailable rule source leaves the previous text intact and returns an error. Follow reminders returned during PR operations. Query GitHub with `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` using the PR number and full head commit.
 
