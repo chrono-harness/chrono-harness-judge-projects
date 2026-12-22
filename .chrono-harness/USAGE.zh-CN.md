@@ -14,6 +14,8 @@
 
 [模板答案](template-answers.yml)默认选择 `stable`。用 `tool_versions` 为单项指定 `preview` 或精确标签时，须同步渲染后的安装请求。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 可覆盖所有选择，也可换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
 
+刷新模板时，保留本仓[安装请求](installer/request.json)中启用的 `bind_registered`。安装器按[平台配置](config.json)将校验后的命令链接到 `.chrono-harness/bin/`。即使 PATH 中已有 Registration，[配对查询](../README.zh-CN.md#核对测试配对)仍会读取这个登记路径。
+
 CI 检测、单元和汇总运行[固定组件 Action](ci/fixed-components/action.yml)和 [CI 安装器](ci/install.sh)。固定引用由依赖更新 PR 独立维护。[组件表](ci/component.json)从 Action 输出取得 Projects 和 Registration，从 mise 取得 `chrono-ci`、Inputs、Cost、Mixed、Workflow 和 Verus。核对单元和汇总报告的执行文件摘要可确认实际使用的版本。
 
 开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。

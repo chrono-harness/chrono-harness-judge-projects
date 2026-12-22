@@ -15,7 +15,7 @@ jq '{registry: ., owners: ["project:judge-projects"]}' .chrono-harness/projects.
 
 The query validates the supplied registry, then checks dedicated project and script tests and their languages. Exit 0 means the selected pairs passed. A rejection writes the reason to stderr and exits 2.
 
-- If Registration is missing, finish setup and confirm the path in `.chrono-harness/config.json`. Standalone callers can supply it on PATH.
+- If Registration is missing, run setup and check the `.chrono-harness/bin/chrono-judge-registration` link selected through [the platform configuration](.chrono-harness/config.json). Standalone callers without a host configuration can supply it on PATH.
 - For `E_TEST_PAIR`, make the test and production entries refer uniquely to each other. Remove any competing claim and repeat the query.
 - For `E_TEST_LANGUAGE`, compare the declared language with the actual invocation and assertion helper. Register each unit separately.
 - For `E_VERUS_COVERAGE`, inspect the original compiler dependencies, library and call bindings. Fix the missing root or mismatch and recheck the affected proof. A passing ordinary test leaves that gap open.

@@ -17,7 +17,7 @@ jq '{registry: ., owners: ["project:judge-projects"]}' .chrono-harness/projects.
 
 `chrono-judge-projects check-pairs-v1` 从标准输入读取 JSON 对象。字段 `registry` 是固定提交的项目登记，`owners` 是本次变更影响的节点 ID 数组。命令先校验登记格式，再核对选中的项目和脚本的专属测试配对及语言。通过时退出 0，拒绝时向 stderr 写入原因并退出 2。命令请 Registration 校验传入的数据。
 
-- 找不到 Registration 时，先完成安装，核对 `.chrono-harness/config.json` 中的路径。独立调用可用 PATH。
+- 找不到 Registration 时，先完成安装，核对[平台配置](.chrono-harness/config.json)选定的 `.chrono-harness/bin/chrono-judge-registration` 链接。没有宿主配置的独立调用可用 PATH。
 - 出现 `E_TEST_PAIR` 时核对生产项与测试项是否双向唯一，去掉重复占用后再查。
 - 出现 `E_TEST_LANGUAGE` 时核对语言声明、真实调用及承担断言的操作，按单元分别登记。
 - 出现 `E_VERUS_COVERAGE` 时检查原编译依赖、库和调用绑定，修正证明根或不匹配项并复验。普通测试通过不能消除缺口。
