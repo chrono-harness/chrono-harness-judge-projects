@@ -139,6 +139,52 @@ impl Host {
 }
 
 #[test]
+fn negotiated_execution_preserves_originals_and_never_replays_invalid_requests() {
+    for invalid in [false, true] {
+        let host = Host::new();
+        fs::write(host.root.join("scenario.json"), host.fixture.to_string()).unwrap();
+        fs::write(host.root.join("calls"), "").unwrap();
+        let op = "execute-plan-v1";
+        let input = serde_json::to_vec(&host.query()).unwrap();
+        let link = chrono_bulk::Exchange::new(op, &input, 128, 128, 65536, 65536).unwrap();
+        let mut env = std::collections::BTreeMap::new();
+        link.configure(&mut env);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_projects-under-test"))
+            .arg(op)
+            .current_dir(&host.root)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut request = link.input(&input).to_vec();
+        if invalid {
+            request[25] ^= 1;
+        }
+        child.stdin.take().unwrap().write_all(&request).unwrap();
+        let out = child.wait_with_output().unwrap();
+        if invalid {
+            assert_eq!(out.status.code(), Some(2));
+            assert!(out.stdout.is_empty());
+            assert!(host.calls().is_empty());
+        } else {
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(out.stdout.len(), 80);
+            let result: Value = serde_json::from_slice(&link.finish(out.stdout).unwrap()).unwrap();
+            assert_eq!(result["results"]["tests"], json!({"test:a":"passed"}));
+            assert_eq!(host.original("run-plan.json"), host.fixture["plan"]);
+            assert_eq!(host.calls().matches("execute-retained\n").count(), 2);
+        }
+    }
+}
+
+#[test]
 fn protocol_inherits_input_and_rejects_untrusted_host_selection_before_exec() {
     let mut host = Host::new();
     let args = ["--protocol", "chrono-judge/v1"];

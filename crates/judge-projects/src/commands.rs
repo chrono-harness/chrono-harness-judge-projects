@@ -84,7 +84,7 @@ pub struct Spec {
 pub(crate) type Streams = (i32, Vec<u8>, Vec<u8>);
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e1d43b23d4dcc9bb7a3847f4a35ac8adc65169ba9946b910daf778f78aa2dbdc Supply Runner wait and writer outcomes to joined_reply before decoding the original binary streams.
+// verus-boundary e70e302b1419edcdfb538b3ca4572932f3ea93579b1d71810cd6d97242da6de5 Supply Runner wait and writer outcomes to joined_reply before decoding the original binary streams.
 pub(crate) fn invoke(
     root: &Path,
     runner: &Path,
@@ -92,13 +92,28 @@ pub(crate) fn invoke(
     digest: Option<&str>,
     input: &[u8],
 ) -> Result<Streams, String> {
-    let mut request = serde_json::to_value(spec).map_err(|e| e.to_string())?;
+    let [operation] = spec.args.as_slice() else {
+        return Err("expected one query operation".into());
+    };
+    let exchange = chrono_bulk::Exchange::new(
+        operation,
+        input,
+        67_108_864,
+        spec.output_limit_bytes as u64,
+        chrono_bulk::MAX_BYTES,
+        chrono_bulk::MAX_BYTES,
+    )?;
+    let input = exchange.input(input);
+    let mut header = spec.clone();
+    exchange.configure(&mut header.env);
+    let mut request = serde_json::to_value(header).map_err(|e| e.to_string())?;
     crate::pair_checks::process_observation(digest, |digest| {
         request["expected_sha256"] = json!(digest);
         Ok::<(), String>(())
     })?;
     let mut command = Command::new(runner);
     command
+        .env_remove(chrono_bulk::ENV)
         .arg("exec-with-descriptors-v1")
         .arg(runner)
         .arg("run-command-v1")
@@ -140,19 +155,50 @@ pub(crate) fn invoke(
     let boundary = stream_boundary(lengths.stdout_length, lengths.stderr_length, bytes.len())
         .ok_or("runner response length mismatch")?;
     let (stdout, stderr) = bytes.split_at(boundary);
-    Ok((lengths.exit_code, stdout.to_vec(), stderr.to_vec()))
+    if stdout.len() > spec.output_limit_bytes || stderr.len() > spec.output_limit_bytes {
+        return Err("runner response exceeds output limit".into());
+    }
+    let stdout = if lengths.exit_code == 0 {
+        exchange.finish(stdout.to_vec())?
+    } else {
+        stdout.to_vec()
+    };
+    Ok((lengths.exit_code, stdout, stderr.to_vec()))
 }
 
 /// Call one installed runner query while retaining the original caller's descriptors and cwd.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 730641fd60dd0b73292f4e373d59c3c1c686c3e52ceba8a52b15645544980808 Supply native wait, writer and diagnostic text to joined_reply before Runner evidence decoding.
+// verus-boundary 89d7c899ec126e1b97346f915506737b2587e6b6453061ff59dc18b0476bacfb Supply native wait, writer and diagnostic text to joined_reply before Runner evidence decoding.
 pub(crate) fn query<T: serde::de::DeserializeOwned>(
     root: &Path,
     runner: &Path,
     operation: &str,
     request: &serde_json::Value,
 ) -> Result<T, String> {
+    let bytes = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    let exchange = matches!(operation, "installed-query-v1" | "compiler-output-v1")
+        .then(|| {
+            chrono_bulk::Exchange::new(
+                operation,
+                &bytes,
+                67_108_864,
+                67_108_864,
+                chrono_bulk::MAX_BYTES,
+                chrono_bulk::MAX_BYTES,
+            )
+        })
+        .transpose()?;
+    let mut env = BTreeMap::new();
+    let wire = match &exchange {
+        Some(link) => {
+            link.configure(&mut env);
+            link.input(&bytes)
+        }
+        None => bytes.as_slice(),
+    };
     let mut child = Command::new(runner)
+        .env_remove(chrono_bulk::ENV)
+        .envs(env)
         .arg("exec-with-descriptors-v1")
         .arg(runner)
         .arg(operation)
@@ -162,9 +208,9 @@ pub(crate) fn query<T: serde::de::DeserializeOwned>(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let stdin = child.stdin.take().expect("piped stdin");
+    let mut stdin = child.stdin.take().expect("piped stdin");
     let (output, written) = std::thread::scope(|scope| {
-        let writer = scope.spawn(|| serde_json::to_writer(stdin, request));
+        let writer = scope.spawn(move || stdin.write_all(wire));
         (child.wait_with_output(), writer.join())
     });
     let output = joined_reply(
@@ -185,8 +231,12 @@ pub(crate) fn query<T: serde::de::DeserializeOwned>(
                 .unwrap_or_else(|e| e.to_string())
         },
     )?;
+    let stdout = match exchange {
+        Some(link) => link.finish(output.stdout)?,
+        None => output.stdout,
+    };
     let mut evidence = crate::runtime_session::Session::open(root, runner, "judge-evidence-v1")?;
-    let reply = evidence.decode(&output.stdout)?;
+    let reply = evidence.decode(&stdout)?;
     evidence.close()?;
     Ok(reply)
 }

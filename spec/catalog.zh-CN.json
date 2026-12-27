@@ -3,6 +3,19 @@
   "repository": "chrono-harness/chrono-harness-judge-projects",
   "requirements": [
     {
+      "id": "judge-projects/bulk-queries",
+      "title": "按调用核验批量查询的请求和响应",
+      "behavior": "Projects 的计划、回执和结果支持管道和文件。启动任何操作前先核验请求，传输字段不写入原计划或构建进程。 请求和响应各自按编码后的长度选择通道。达到 64 MiB 或超出更小的管道预算时，使用调用方通过 CHRONO_BULK_V1 指定的私有目录。解码前核对操作、长度、文件身份与 SHA-256。进程成功后才接受响应文件，保留业务检查，失败时不重跑命令。",
+      "acceptance": [
+        "同一原件经管道和文件得到相同内容和判定。",
+        "拒绝错误的回执或多余字节，保留进程原始失败。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/300"
+      ]
+    },
+    {
       "id": "judge-projects/adapter-proof-boundary",
       "title": "核实外部适配器内的判断",
       "behavior": "外部适配器可以取得 IO、进程或解码观察。适配器自身作出的准入、状态维护与错误分类需要独立的已证明对应。",

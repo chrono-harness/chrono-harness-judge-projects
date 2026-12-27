@@ -4,6 +4,8 @@
 
 Projects runs selected builds and tests, schedules work within resource limits and checks the resulting receipts. The production and test Cargo projects build independently. At runtime, use the Runner and judge releases selected by the host.
 
+Project queries can exchange plans, receipts and results through pipes or files. Verify the request before launching any operation. Transport metadata stays out of the recorded plan and its children. Both directions select the file channel independently at 64 MiB or above a smaller pipe budget. The caller supplies a private directory in `CHRONO_BULK_V1`. Check the operation, length, file identity and SHA-256 before decoding. Only a successful process can return a file. Keep existing validation and never rerun a failed command to switch channels.
+
 ## Check a test pair
 
 Complete [setup](.chrono-harness/USAGE.md) from the root. With `jq` available, send the registry and affected owner IDs as a single JSON object on stdin. Use the registration from the commit you want to inspect.
