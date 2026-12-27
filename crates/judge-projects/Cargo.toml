@@ -1,6 +1,6 @@
 [package]
 name = "chrono-judge-projects"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 publish = false
 
@@ -15,6 +15,7 @@ test = false
 bench = false
 
 [dependencies]
+chrono-bulk = { git = "https://github.com/chrono-harness/chrono-harness-runner", rev = "6987f8bd72036b7e46fa0acec9380b03c667067d" }
 hex = "0.4"
 digest-io = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }

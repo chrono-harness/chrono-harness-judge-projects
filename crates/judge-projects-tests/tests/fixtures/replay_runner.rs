@@ -20,10 +20,18 @@ fn record(operation: &str) {
 fn routes(input: &mut impl BufRead, fixture: &Value) {
     let mut header = String::new();
     input.read_line(&mut header).unwrap();
-    let header: Value = serde_json::from_str(&header).unwrap();
+    let mut header: Value = serde_json::from_str(&header).unwrap();
+    let offer = header["env"]
+        .as_object_mut()
+        .unwrap()
+        .remove(chrono_bulk::ENV)
+        .unwrap();
     let command = header["args"][0].as_str().unwrap();
+    assert!(env::var_os(chrono_bulk::ENV).is_none());
+    let peer =
+        chrono_bulk::Receiver::parse(command, offer.as_str().unwrap(), 65536, 65536).unwrap();
     record(command);
-    let body: Value = serde_json::from_reader(input).unwrap();
+    let body: Value = serde_json::from_slice(&peer.read(input).unwrap()).unwrap();
     let multi = fixture["beta"].is_object();
     let beta = multi
         && (body["identity"] == "p-beta"
@@ -116,12 +124,14 @@ fn routes(input: &mut impl BufRead, fixture: &Value) {
         _ => panic!("unexpected route {command}"),
     }
     .to_string();
-    let length = reply.len() + usize::from(fault == "length");
+    let mut wire = Vec::new();
+    peer.write(&mut wire, reply.as_bytes()).unwrap();
+    let length = wire.len() + usize::from(fault == "length");
     println!(
         "{}",
         json!({"exit_code":0,"stdout_length":length,"stderr_length":0})
     );
-    print!("{reply}");
+    io::stdout().write_all(&wire).unwrap();
 }
 
 fn read(path: &str) -> Value {

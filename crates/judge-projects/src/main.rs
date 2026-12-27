@@ -117,7 +117,7 @@ pub fn entry(count: usize, first: Option<&str>, second: Option<&str>) -> (out: E
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 453d859b37924b420a5ce15a257bfbce6fabedef0f620fe0770200440c37dbd6 Adapts OS arguments, stdio locks, working directory and JSON writers to entry, dispatch and query_exit.
+// verus-boundary 8bc5176de3f169a4d86567280696bca9ea8126f5b91e1d3350e915f6070a9364 Adapts OS arguments, stdio locks, working directory and JSON writers to entry, dispatch and query_exit.
 fn main() -> std::process::ExitCode {
     use chrono_judge_projects::{check_pairs, evidence_query};
     use std::io::{self, Write};
@@ -133,6 +133,31 @@ fn main() -> std::process::ExitCode {
         })
         .into()
     };
+    let name = arguments
+        .first()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    let serve =
+        |mut input: io::StdinLock<'_>,
+         run: &dyn Fn(&mut dyn io::Read, &mut dyn Write) -> Result<(), String>| {
+            let mut output = io::stdout().lock();
+            let result = chrono_bulk::Receiver::from_env(
+                &name,
+                chrono_bulk::MAX_BYTES,
+                chrono_bulk::MAX_BYTES,
+            )
+            .and_then(|peer| match peer {
+                None => run(&mut input, &mut output),
+                Some(peer) => {
+                    let bytes = peer.read(input)?;
+                    let mut response = Vec::new();
+                    run(&mut bytes.as_slice(), &mut response)?;
+                    peer.write(output, &response)
+                }
+            });
+            finish(result)
+        };
     dispatch(
         operation,
         io::stdin().lock(),
@@ -149,38 +174,29 @@ fn main() -> std::process::ExitCode {
             )
         },
         |input| {
-            finish(chrono_judge_projects::evaluate_original(
-                input,
-                io::stdout().lock(),
-            ))
+            serve(input, &|input, output| {
+                chrono_judge_projects::evaluate_original(input, output)
+            })
         },
         |input| {
-            finish(
-                std::env::current_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|root| {
-                        chrono_judge_projects::execute_query::execute_plan(
-                            &root,
-                            input,
-                            io::stdout().lock(),
-                        )
-                    }),
-            )
+            serve(input, &|input, output| {
+                let root = std::env::current_dir().map_err(|e| e.to_string())?;
+                chrono_judge_projects::execute_query::execute_plan(&root, input, output)
+            })
         },
-        |input| finish(check_pairs(input)),
+        |input| serve(input, &|input, _| check_pairs(input)),
         |input| {
-            finish(evidence_query::read_results(input).and_then(|reply| {
-                let mut output = io::stdout().lock();
-                serde_json::to_writer(&mut output, &reply).map_err(|error| error.to_string())?;
+            serve(input, &|input, output| {
+                let reply = evidence_query::read_results(input)?;
+                serde_json::to_writer(&mut *output, &reply).map_err(|error| error.to_string())?;
                 output.flush().map_err(|error| error.to_string())
-            }))
+            })
         },
         |input| {
-            finish(
-                std::env::current_dir()
-                    .map_err(|error| error.to_string())
-                    .and_then(|root| evidence_query::check_collection(&root, input)),
-            )
+            serve(input, &|input, _| {
+                let root = std::env::current_dir().map_err(|error| error.to_string())?;
+                evidence_query::check_collection(&root, input)
+            })
         },
         |input| {
             drop(input);

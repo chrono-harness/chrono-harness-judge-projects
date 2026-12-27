@@ -55,10 +55,11 @@ pub(crate) struct Session {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session {
-    // verus-boundary ea9a5d879569cfd4647f44ba0e05b49e750b0feac697a8e500a6eabd30db0cc6 Launch the named Runner capability with piped stdio and the requested working directory.
+    // verus-boundary 27dfc05ade4c373555dd35330d04a3d60c470c527c3ab3a8edb6b0672f4b44c0 Launch the named Runner capability with piped stdio and the requested working directory.
     pub fn open(root: &Path, program: &Path, name: &'static str) -> Result<Self, String> {
         let mut command = Command::new(program);
         command
+            .env_remove(chrono_bulk::ENV)
             .arg("exec-with-descriptors-v1")
             .arg(program)
             .arg(name)

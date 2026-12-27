@@ -6,6 +6,7 @@ publish = false
 autotests = false
 
 [dependencies]
+chrono-bulk = { git = "https://github.com/chrono-harness/chrono-harness-runner", rev = "6987f8bd72036b7e46fa0acec9380b03c667067d" }
 vstd = "=0.0.0-2026-12-20-0236"
 chrono-judge-projects = { path = "../judge-projects" }
 tempfile = "3"
