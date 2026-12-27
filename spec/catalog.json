@@ -365,6 +365,19 @@
   ],
   "deliveries": [
     {
+      "requirement": "judge-projects/bulk-queries",
+      "tag": "v0.2.2",
+      "change": "added",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/300",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/pull/301",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/actions/runs/52093807025",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/pull/304",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/actions/runs/52096735315"
+      ]
+    },
+    {
       "requirement": "judge-projects/linux-arm64-release",
       "tag": "v0.1.15",
       "change": "added",
