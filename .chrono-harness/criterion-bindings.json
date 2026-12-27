@@ -1,4 +1,12 @@
 [
+  {"requirement":"judge-projects/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"source","path":"crates/judge-projects/src/commands.rs","owner":"judge-projects"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"source","path":"crates/judge-projects/src/main.rs","owner":"judge-projects"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"test","path":"crates/judge-projects-tests/tests/replay.rs","owner":"judge-projects-tests"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"rule","rule":"evidence.program-state","repository":"chrono-harness/chrono-harness-instructions","sha256":"eefe38e1d01b1a7d216ca2df509a30c2caff30e4d43369db4e5040812c0600f0"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"source","path":"crates/judge-projects/src/commands.rs","owner":"judge-projects"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"source","path":"crates/judge-projects/src/main.rs","owner":"judge-projects"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"test","path":"crates/judge-projects-tests/tests/replay.rs","owner":"judge-projects-tests"},
+  {"requirement":"judge-projects/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"rule","rule":"evidence.failure","repository":"chrono-harness/chrono-harness-instructions","sha256":"92565581a21f091134767ab09a37deeb56336d84f8b98244bed177b0729ec13c"},
   {"requirement":"judge-projects/adapter-proof-boundary","criterion":"40dab066b963c106a7137aba126ff8516192ca15","kind":"source","path":"crates/judge-projects/src/lib.rs","owner":"judge-projects"},
   {"requirement":"judge-projects/adapter-proof-boundary","criterion":"40dab066b963c106a7137aba126ff8516192ca15","kind":"source","path":"crates/judge-projects/src/compiler.rs","owner":"judge-projects"},
   {"requirement":"judge-projects/adapter-proof-boundary","criterion":"40dab066b963c106a7137aba126ff8516192ca15","kind":"source","path":"crates/judge-projects/src/receipt.rs","owner":"judge-projects"},
